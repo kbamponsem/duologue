@@ -39,7 +39,9 @@ webpki-roots = "1"
 llama-cpp-2 = { version = "0.1.161", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff"] }
 pure-onnx-ocr = "0.3.2"
+imageproc = { version = "0.25", default-features = false }
 hyphenation = { version = "0.8.3", features = ["embed_all"] }
+lingua = { version = "1.8.0", default-features = false, features = ["english", "french"] }
 unicode-segmentation = "1"
 
 [features]

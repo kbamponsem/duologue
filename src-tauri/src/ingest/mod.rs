@@ -103,6 +103,31 @@ pub fn ingest_bytes(
     }
 }
 
+/// Builds an image book from structured OCR paragraphs (title/layout metadata
+/// preserved from the device OCR).
+pub fn ingest_ocr_blocks(
+    file_name: &str,
+    blocks: Vec<crate::ocr::OcrBlock>,
+    source_lang: &str,
+) -> Result<Book, IngestError> {
+    let paragraphs: Vec<Paragraph> = blocks
+        .into_iter()
+        .map(crate::ocr::paragraph_from_block)
+        .filter(|p| !p.text.trim().is_empty())
+        .collect();
+    if paragraphs.is_empty() {
+        return Err(IngestError::Ocr(image::OcrError::Empty));
+    }
+    let title = file_stem(file_name);
+    let chapter = Chapter {
+        id: String::new(),
+        title: Some("Page 1".into()),
+        thumbnail_data_url: None,
+        paragraphs,
+    };
+    Ok(build_book(&title, None, SourceFormat::Image, source_lang, vec![chapter], file_name.as_bytes()))
+}
+
 /// Builds an image book from text that was already recognised on the device
 /// (the frontend runs OCR with the book language model). `text` is split into
 /// paragraphs the same way the built-in engine's output is.
@@ -122,7 +147,9 @@ pub fn ingest_ocr_text(
         thumbnail_data_url: None,
         paragraphs: paragraphs
             .into_iter()
-            .map(|text| Paragraph { id: String::new(), text, heading: false })
+            .map(|text| Paragraph { id: String::new(), text, heading: false,
+                ..Default::default()
+})
             .collect(),
     };
     let bytes = text.as_bytes();
@@ -148,7 +175,8 @@ pub fn parse_text(text: &str) -> Vec<Chapter> {
                 id: String::new(),
                 text,
                 heading: false,
-            });
+                ..Default::default()
+});
         }
     };
 
@@ -172,7 +200,8 @@ pub fn parse_text(text: &str) -> Vec<Chapter> {
                     id: String::new(),
                     text: heading,
                     heading: true,
-                });
+                    ..Default::default()
+});
             }
         } else if trimmed.is_empty() {
             flush(&mut buffer, &mut paragraphs);

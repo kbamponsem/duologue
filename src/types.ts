@@ -1,9 +1,16 @@
 export type SourceFormat = "epub" | "pdf" | "image" | "text";
 
+export type ParagraphAlign = "left" | "center" | "right" | "justify";
+
 export interface Paragraph {
   id: string;
   text: string;
   heading: boolean;
+  /** Title element: styled as a heading and skipped by translation. */
+  title?: boolean;
+  /** Display alignment captured from OCR/layout. */
+  align?: ParagraphAlign;
+  bold?: boolean;
 }
 
 export interface Chapter {

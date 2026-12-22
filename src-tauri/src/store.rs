@@ -201,7 +201,9 @@ mod tests {
     #[test]
     fn store_round_trip_and_reuse() {
         let dir = temp_dir("store");
-        let p = Paragraph { id: "p-000001".into(), text: "Hello world.".into(), heading: false };
+        let p = Paragraph { id: "p-000001".into(), text: "Hello world.".into(), heading: false,
+            ..Default::default()
+};
         let mut store = TranslationStore::new("book1", "fr");
         assert!(store.reusable(&p, "fr", "test").is_none());
 
@@ -238,7 +240,8 @@ mod tests {
                 id: String::new(),
                 text: "Bonjour.".into(),
                 heading: false,
-            }],
+                ..Default::default()
+}],
         }];
         crate::model::Book::assign_ids(&mut chapters);
         let book = crate::model::build_book(
@@ -274,7 +277,9 @@ mod delete_tests {
                 id: String::new(),
                 title: None,
                 thumbnail_data_url: None,
-                paragraphs: vec![crate::model::Paragraph { id: String::new(), text: "Bonjour".into(), heading: false }],
+                paragraphs: vec![crate::model::Paragraph { id: String::new(), text: "Bonjour".into(), heading: false,
+                    ..Default::default()
+}],
             }],
             b"hello",
         );

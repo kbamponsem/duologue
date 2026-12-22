@@ -1,73 +1,4 @@
-use std::collections::{HashMap, HashSet};
-
-const FRENCH_STOPWORDS: &[&str] = &[
-    "le", "la", "les", "un", "une", "des", "de", "du", "au", "aux", "et", "est", "sont", "était",
-    "étaient", "que", "qui", "quoi", "dans", "pour", "pas", "ne", "par", "sur", "avec", "ce",
-    "cet", "cette", "ces", "il", "elle", "ils", "elles", "nous", "vous", "je", "tu", "se", "sa",
-    "son", "ses", "leur", "leurs", "mais", "ou", "où", "donc", "car", "plus", "moins", "très",
-    "tout", "tous", "toute", "toutes", "comme", "aussi", "bien", "être", "avoir", "ont", "avez",
-    "avons", "fait", "dont", "entre", "vers", "chez", "sans", "sous", "depuis", "pendant",
-    "encore", "déjà", "toujours", "jamais", "rien", "chaque", "autre", "autres", "même", "mes",
-    "tes", "nos", "vos", "mon", "ton", "lui", "y", "en", "c", "l", "d", "qu", "n", "s", "j", "m",
-    "t", "était", "furent", "sera", "serait", "peut", "peu", "beaucoup", "trop", "ici", "alors",
-    "ainsi", "lorsque", "quand", "leur", "d'une", "d'un", "c'est", "n'est", "s'il", "ceci", "cela",
-    "celui", "celle", "ceux", "celles",
-];
-
-const ENGLISH_STOPWORDS: &[&str] = &[
-    "the", "a", "an", "and", "or", "but", "of", "to", "in", "on", "at", "for", "with", "from",
-    "by", "is", "are", "was", "were", "be", "been", "being", "have", "has", "had", "do", "does",
-    "did", "that", "this", "these", "those", "it", "its", "he", "she", "they", "we", "you", "i",
-    "his", "her", "their", "our", "your", "my", "me", "him", "them", "as", "not", "no", "so",
-    "if", "then", "than", "there", "here", "what", "which", "who", "whom", "when", "where",
-    "why", "how", "all", "any", "both", "each", "few", "more", "most", "other", "some", "such",
-    "only", "own", "same", "too", "very", "can", "will", "just", "should", "now", "would",
-    "could", "about", "into", "over", "after", "before", "between", "under", "again", "once",
-    "during", "above", "below", "up", "down", "out", "off", "because", "while", "through",
-    "against", "without", "within", "upon", "am", "were", "said", "says", "one",
-];
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LangSignals {
-    pub french: f32,
-    pub english: f32,
-}
-
-/// Heuristic language signals (stopword overlap + French diacritics). Not a
-/// replacement for a real language ID model, but enough to catch the common
-/// failure of a small translator echoing the source or drifting language.
-pub fn language_signals(text: &str) -> LangSignals {
-    let french_set: HashSet<&str> = FRENCH_STOPWORDS.iter().copied().collect();
-    let english_set: HashSet<&str> = ENGLISH_STOPWORDS.iter().copied().collect();
-
-    let mut french = 0.0f32;
-    let mut english = 0.0f32;
-    let mut words = 0usize;
-
-    for raw in text.split(|c: char| !c.is_alphabetic() && c != '\'') {
-        let token = raw.trim_matches('\'').to_lowercase();
-        if token.is_empty() {
-            continue;
-        }
-        words += 1;
-        if french_set.contains(token.as_str()) {
-            french += 1.0;
-        }
-        if english_set.contains(token.as_str()) {
-            english += 1.0;
-        }
-    }
-
-    // Diacritics and French-only characters are a strong signal.
-    let diacritics = text
-        .chars()
-        .filter(|c| matches!(c, 'é' | 'è' | 'ê' | 'ë' | 'à' | 'â' | 'ç' | 'ù' | 'û' | 'ô' | 'î' | 'ï' | 'œ' | 'É' | 'È' | 'À' | 'Ç'))
-        .count();
-    french += 1.5 * diacritics as f32;
-
-    let _ = words;
-    LangSignals { french, english }
-}
+use std::collections::HashMap;
 
 /// Returns human-readable warnings; an empty list means the translation passed
 /// the scaffold's checks. Anything non-empty marks the paragraph `needs_review`
@@ -125,21 +56,17 @@ pub fn validate_translation(source: &str, output: &str, target_lang: &str) -> Ve
     }
 
     if src_len >= 25 {
-        let out = language_signals(output);
-        match target_lang {
-            "fr" => {
-                if out.english > out.french * 1.5 && out.english >= 2.0
-                    || (out.french == 0.0 && out.english >= 1.0)
-                {
+        if let Ok(engine) = crate::recognition::engine() {
+            let detected = engine.detect_language(output);
+            match target_lang.split(['-', '_']).next().unwrap_or(target_lang) {
+                "fr" if detected == Some("en") => {
                     warnings.push("output looks like English rather than French".to_string());
                 }
-            }
-            "en" => {
-                if out.french > out.english * 1.5 && out.french >= 2.5 {
+                "en" if detected == Some("fr") => {
                     warnings.push("output looks like French rather than English".to_string());
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
 

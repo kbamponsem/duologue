@@ -345,15 +345,27 @@ export async function browserImportBook(
   dataBase64: string,
   sourceLang: string,
   ocrText: string | null = null,
+  ocrBlocks: import("./api").OcrBlock[] | null = null,
 ): Promise<Book> {
   const lower = fileName.toLowerCase();
   const payload = dataBase64.includes("base64,") ? dataBase64.split("base64,")[1] : dataBase64;
-  if (ocrText !== null && /\.(png|jpe?g|webp|tiff?|bmp|heic)$/.test(lower)) {
-    const paragraphs = splitOcrParagraphs(ocrText);
+  if ((ocrText !== null || (ocrBlocks?.length ?? 0) > 0) && /\.(png|jpe?g|webp|tiff?|bmp|heic)$/.test(lower)) {
+    const paragraphs: Paragraph[] = ocrBlocks?.length
+      ? ocrBlocks
+          .filter((block) => block.text.trim().length > 0)
+          .map((block) => ({
+            id: "",
+            text: block.text,
+            heading: block.title,
+            title: block.title,
+            align: (block.align as Paragraph["align"]) ?? "left",
+            bold: block.bold,
+          }))
+      : splitOcrParagraphs(ocrText ?? "").map((text) => ({ id: "", text, heading: false }));
     if (paragraphs.length === 0) throw new Error("No text was recognised in the image.");
     const stem = fileName.replace(/\.[^.]+$/, "").replace(/[-_]/g, " ");
     const book: Book = {
-      id: await hashText(`image:${ocrText}`),
+      id: await hashText(`image:${ocrText ?? JSON.stringify(ocrBlocks)}`),
       title: stem || "Untitled",
       subtitle: null,
       author: null,
@@ -364,7 +376,7 @@ export async function browserImportBook(
         {
           id: "",
           title: "Page 1",
-          paragraphs: paragraphs.map((text) => ({ id: "", text, heading: false })),
+          paragraphs,
         },
       ]),
       cover_data_url: null,
@@ -430,7 +442,9 @@ export async function browserStartTranslation(
   if (previous) previous.cancel = true;
   state.jobs.set(bookId, job);
 
-  const paragraphs = book.chapters.flatMap((c) => c.paragraphs.map((p) => ({ chapter: c, paragraph: p })));
+  const paragraphs = book.chapters
+    .flatMap((c) => c.paragraphs.map((p) => ({ chapter: c, paragraph: p })))
+    .filter(({ paragraph }) => !paragraph.heading && !paragraph.title);
   const store = storeFor(bookId, target);
   void (async () => {
     const total = paragraphs.length;
@@ -547,7 +561,7 @@ export async function browserExportBilingualEpub(bookId: string, targetLang: str
       const body = chapter.paragraphs
         .map((p) => {
           const translation = store.entries[p.id];
-          const tag = p.heading ? "h2" : "p";
+          const tag = p.heading || p.title ? "h2" : "p";
           const original = `<${tag} class="original">${escape(p.text)}</${tag}>`;
           const translated =
             translation && translation.target_lang === targetLang
@@ -724,14 +738,29 @@ export async function browserCapturePage(
   bookId: string,
   _base64: string,
   ocrText: string | null = null,
+  ocrBlocks: import("./api").OcrBlock[] | null = null,
 ): Promise<Book> {
   const book = await browserGetBook(bookId);
   const index = book.chapters.length;
   const recognised = ocrText !== null ? splitOcrParagraphs(ocrText) : [];
-  if (ocrText !== null && recognised.length === 0) {
+  if (ocrText !== null && recognised.length === 0 && !(ocrBlocks && ocrBlocks.length > 0)) {
     throw new Error("No text was recognised in the image.");
   }
-  const texts = ocrText !== null ? recognised : MOCK_CAPTURE_PAGES[index % MOCK_CAPTURE_PAGES.length];
+  const pageParagraphs: Paragraph[] =
+    ocrBlocks && ocrBlocks.length > 0
+      ? ocrBlocks
+          .filter((block) => block.text.trim().length > 0)
+          .map((block) => ({
+            id: "",
+            text: block.text,
+            heading: block.title,
+            title: block.title,
+            align: (block.align as Paragraph["align"]) ?? "left",
+            bold: block.bold,
+          }))
+      : (ocrText !== null ? recognised : MOCK_CAPTURE_PAGES[index % MOCK_CAPTURE_PAGES.length]).map(
+          (text) => ({ id: "", text, heading: false }),
+        );
   const chapters: Chapter[] = [
     ...book.chapters.map((chapter) => ({
       ...chapter,
@@ -740,7 +769,7 @@ export async function browserCapturePage(
     {
       id: "",
       title: `Page ${index + 1}`,
-      paragraphs: texts.map((text) => ({ id: "", text, heading: false })),
+      paragraphs: pageParagraphs,
     },
   ];
   book.chapters = assignIds(chapters);
@@ -853,7 +882,13 @@ function mockPageText(): string {
 }
 
 export async function browserOcrPage(_dataBase64: string, _sourceLang: string): Promise<import("./api").PageOcrResult> {
-  return { text: mockPageText(), confidence: 95, psm: 3 };
+  const text = mockPageText();
+  return {
+    text,
+    confidence: 95,
+    psm: 0,
+    blocks: splitOcrParagraphs(text).map((block) => ({ text: block, title: false, align: "left", bold: false })),
+  };
 }
 
 export async function browserOcrCover(_dataBase64: string, _sourceLang: string): Promise<import("./api").CoverOcrResult> {

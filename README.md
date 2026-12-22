@@ -51,7 +51,7 @@ pnpm test:rust                 # cargo test: chunking, prompts, validation, pipe
 |---|---|
 | EPUB parsing (spine documents → chapters, headings, paragraphs) | done |
 | PDF text-layer extraction (one chapter per page, de-hyphenation) | done; scanned PDFs return a clear "no text layer" error |
-| Image → OCR (PP-OCRv5 via `pure-onnx-ocr`, plus optional GLM-OCR 0.9B through llama.cpp) | done on desktop and Android; OCR lives in `src-tauri/src/ocr/` (`ppocr.rs`, `cover.rs`, `postprocess.rs`, `image_util.rs`); GLM-OCR is downloaded from Setup → Model and remains optional |
+| Image → OCR (recognition engine: PP-OCRv5 via `pure-onnx-ocr`, `lingua` language recognition, `hyphenation` text cleanup; optional GLM-OCR 0.9B) | done on desktop and Android; recognition engine lives in `src-tauri/src/recognition/`, OCR glue in `src-tauri/src/ocr/`; GLM-OCR is downloaded from Setup → Model and remains optional |
 | Physical-copy capture (cover first, then pages one at a time, read along) | done: `capture_start`, `capture_cover`, `capture_page`, `capture_finish` + Capture sheet; unfinished captures can be resumed from the Library |
 | TXT / Markdown import | done |
 | Paragraph-aware chunking for whole books | done (`docs/PIPELINE.md`): paragraphs are translated as sentence blocks of at most 4 sentences and reassembled per paragraph |
@@ -72,7 +72,7 @@ pnpm test:rust                 # cargo test: chunking, prompts, validation, pipe
    - **PP-OCRv5 (built-in page OCR):** the default page reader is PaddleOCR PP-OCRv5 mobile (DB text-line detection + Latin/French SVTR recognition, ~4.6 MB + ~7.5 MB models) through the pure-Rust `pure-onnx-ocr` library (tract-onnx runtime, no C/C++ or ONNX Runtime shared library). Detection post-processing, polygon unclip, perspective cropping, CTC decoding and dictionary handling come from the crate; the app only groups lines into paragraphs, filters out non-page objects outside the body-text column (for example a laptop keyboard in the photo), and runs the French post-processing.
    - **Cover OCR:** PP-OCRv5 reads the cover lines; the largest-font lines become the title and the lines below them become the subtitle. Vertical publisher/spine logos are ignored.
    - **GLM-OCR (optional):** download the 1.4 GB GLM-OCR model in **Setup → Model → Page reading**. When installed, it appears in the capture sheet's dynamically populated **Page reading** selector; PP-OCRv5 remains the default. Engine labels/availability come from the backend `get_ocr_engines` command.
-   - **Page post-processing:** Unicode NFC/whitespace cleanup, language-aware line-break dehyphenation via `hyphenation` (Knuth–Liang patterns embedded for ~30 languages, PDF convention fallback), and `unicode-segmentation` word boundaries. No per-language accent/grammar rewriting.
+   - **Recognition engine (`src-tauri/src/recognition/`):** one shared module used by the OCR and translation pipelines. Page OCR uses `pure-onnx-ocr` (PP-OCRv5); language recognition uses `lingua`; text cleanup uses `unicode-normalization` + `unicode-segmentation` + `hyphenation`; bold-title recognition uses `imageproc` Otsu ink density. Pages ignore bottom page numbers, classify centered/large-font titles with their alignment/bold styling, and mark them as title elements (`title: true`) skipped by the translation pipeline.
 4. Translation runs as a background job: `start_translation` and `translate_paragraph` are async Tauri commands that run `run_pipeline` / `translate_one` on the blocking pool, so the reader stays usable while paragraphs stream in via `translation:paragraph` events. Starting from the browser preview uses an awaited async loop.
 5. Translation is append-safe: paragraph ids are assigned in reading order, so pages translated earlier keep their translations when new pages are added. The Translation status sheet then offers **Translate new paragraphs** for the additions, and **Save bilingual book** exports the EPUB (cover included) for Google Play Books or any other reader.
 
@@ -229,11 +229,14 @@ src-tauri/tests/fixtures/  OCR fixture page used by the Rust test
 src-tauri/src/
   lib.rs                   Tauri commands + event emission
   model.rs                 Book / Chapter / Paragraph, ids, hashing
-  ocr/                     PP-OCRv5 page/cover OCR, post-processing, thumbnails
-    ppocr.rs               pure-onnx-ocr engine wrapper, line merging, column filter, paragraph grouping
+  recognition/             whole recognition engine shared by OCR and translation
+    mod.rs                 RecognitionEngine facade (OCR + language)
+    page.rs                PP-OCRv5 page/cover text recognition, page-number filter, title/alignment/bold classification
     cover.rs               cover title/subtitle extraction
-    postprocess.rs         NFC + hyphenation-based line joining
-    image_util.rs          decode/EXIF, thumbnails, GLM resize
+    text.rs                NFC + hyphenation-based line joining
+    language.rs            lingua language recognition
+  ocr/                     picture decode/EXIF, thumbnails, GLM resize and OCR command glue
+    image_util.rs          image utilities
   ocr_glm.rs               optional GLM-OCR model download + llama.cpp mtmd inference
   ingest/                  epub.rs (incl. cover), pdf.rs, image.rs (PP-OCRv5 image import + paragraph/title helpers), mod.rs (format detection, text)
   pipeline/                chunker.rs, prompt.rs, validate.rs, mod.rs (orchestrator)
@@ -251,7 +254,7 @@ docs/MOBILE.md             phone LLM strategy, build steps, memory budgets, OCR 
 - **Remove from library** deletes the book folder in app data; exported EPUB files already saved to Downloads/exports are kept.
 - **GLM-OCR:** needs ~1.5 GB of RAM for the weights plus compute memory; on low-memory devices (4 GB or emulators) it is slow and may show Android's "not responding" dialog while the first cover is read. Keep the model downloaded only on devices with 6 GB or more. TeleOCR is not supported by llama.cpp yet (its GGUF conversions target other runtimes), so it is not bundled.
 
-- **OCR languages**: PP-OCRv5 currently bundles the Latin recognition model (`ppocrv5_latin_dict.txt`, ~47 Latin-script languages including French and English). Non-Latin scripts need the matching PP-OCRv5 recognition model and dictionary added under `src-tauri/resources/ocr/ppocr/` and selected by language in `ocr/ppocr.rs`.
+- **OCR languages**: PP-OCRv5 currently bundles the Latin recognition model (`ppocrv5_latin_dict.txt`, ~47 Latin-script languages including French and English). Non-Latin scripts need the matching PP-OCRv5 recognition model and dictionary added under `src-tauri/resources/ocr/ppocr/` and selected by language in `recognition/page.rs`.
 - **PP-OCRv5**: the built-in page/cover reader (`pure-onnx-ocr` on tract-onnx, no native ONNX Runtime). Post-processing is generic (`unicode-normalization` + `hyphenation` + `unicode-segmentation`), not tied to French.
 - **Cover ROI**: the native cover pipeline uses a central cover crop (62–78% of the frame) instead of a neural book detector; covers that fill the frame or sit off-centre may need the optional GLM-OCR model for best results.
 - **Capture editing**: pages can be appended, retaken and read, but reordering or deleting a captured page is not implemented yet; capture the pages in reading order. Pages are read in the background while the Capture sheet stays open, so wait for "Reading pages…" to finish before closing the sheet (closing is blocked while OCR is running).

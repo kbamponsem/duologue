@@ -8,51 +8,36 @@
 //! asks `cover` to pick a title/subtitle.
 
 use super::cover;
-use super::postprocess::postprocess_page_text;
-use image::DynamicImage;
-use pure_onnx_ocr::{OcrEngine, OcrEngineBuilder};
-use std::sync::OnceLock;
+use super::text::postprocess_page_text;
+use image::{DynamicImage, GrayImage};
+use pure_onnx_ocr::OcrEngine;
 
-static DET_MODEL: &[u8] = include_bytes!("../../resources/ocr/ppocr/det.onnx");
-static REC_MODEL: &[u8] = include_bytes!("../../resources/ocr/ppocr/rec.onnx");
-static LATIN_DICT: &str = include_str!("../../resources/ocr/ppocr/latin_dict.txt");
-
-/// Longest side sent to the detector. Dense book pages keep more small text at
-/// 1280 than PaddleOCR's sign/screenshot default of 960.
-const DET_LIMIT_SIDE: u32 = 1280;
-static ENGINE: OnceLock<Result<OcrEngine, String>> = OnceLock::new();
-
-pub(super) fn engine() -> Result<&'static OcrEngine, String> {
-    let result = ENGINE.get_or_init(|| {
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get().min(4))
-            .unwrap_or(2)
-            .max(1);
-        OcrEngineBuilder::new()
-            .det_model_bytes(DET_MODEL.to_vec())
-            .rec_model_bytes(REC_MODEL.to_vec())
-            .dictionary_text(LATIN_DICT)
-            .det_limit_side_len(DET_LIMIT_SIDE)
-            .det_unclip_ratio(1.5)
-            .det_threshold(0.3)
-            .det_box_threshold(0.6)
-            .rec_use_space_char(true)
-            .rec_batch_size(1)
-            .inference_threads(threads)
-            .build()
-            .map_err(|e| format!("PP-OCRv5 could not start: {e}"))
-    });
-    result.as_ref().map_err(Clone::clone)
-}
+pub const DET_LIMIT_SIDE: u32 = 1280;
+pub const DET_MODEL: &[u8] = include_bytes!("../../resources/ocr/ppocr/det.onnx");
+pub const REC_MODEL: &[u8] = include_bytes!("../../resources/ocr/ppocr/rec.onnx");
+pub const LATIN_DICT: &str = include_str!("../../resources/ocr/ppocr/latin_dict.txt");
 
 #[derive(Clone, Debug)]
-pub(super) struct RecognizedLine {
+pub struct RecognizedLine {
     pub text: String,
     pub bbox: [f32; 4],
     pub confidence: f64,
 }
 
-pub(super) struct RecognizedCover {
+#[derive(Clone, Debug)]
+pub struct ParagraphBlock {
+    pub text: String,
+    pub title: bool,
+    pub align: String,
+    pub bold: bool,
+}
+
+pub struct RecognizedPage {
+    pub blocks: Vec<ParagraphBlock>,
+    pub confidence: f64,
+}
+
+pub struct RecognizedCover {
     pub title: String,
     pub subtitle: String,
     pub text: String,
@@ -78,8 +63,7 @@ fn weighted_confidence(lines: &[RecognizedLine]) -> f64 {
 }
 
 /// Runs `pure-onnx-ocr` and converts its results to app lines.
-fn recognize_raw(image: &DynamicImage) -> Result<Vec<RecognizedLine>, String> {
-    let engine = engine()?;
+fn recognize_raw(engine: &OcrEngine, image: &DynamicImage) -> Result<Vec<RecognizedLine>, String> {
     let results = engine
         .run_from_image(image)
         .map_err(|e| format!("PP-OCRv5 recognition failed: {e}"))?;
@@ -172,7 +156,12 @@ fn median(values: &mut [f32]) -> f32 {
         return 0.0;
     }
     values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    values[values.len() / 2]
+    let mid = values.len() / 2;
+    if values.len() % 2 == 0 {
+        (values[mid - 1] + values[mid]) / 2.0
+    } else {
+        values[mid]
+    }
 }
 
 /// A photographed page often includes a laptop keyboard or other printed
@@ -219,12 +208,61 @@ fn line_starts_upper(text: &str) -> bool {
     text.trim_start().chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
 }
 
+fn looks_like_page_number(text: &str) -> bool {
+    let stripped = text
+        .trim()
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—' | '.' | '·' | '•' | '|' | '[' | ']' | '(' | ')'));
+    !stripped.is_empty()
+        && stripped.chars().count() <= 6
+        && stripped.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Removes page numbers sitting in the bottom band of the page (centred or
+/// justified left/right).
+fn remove_page_numbers(lines: Vec<RecognizedLine>, image_height: f32) -> Vec<RecognizedLine> {
+    let bottom = image_height * 0.82;
+    lines
+        .into_iter()
+        .filter(|line| !(line.bbox[1] >= bottom && looks_like_page_number(&line.text)))
+        .collect()
+}
+
+/// Ink coverage inside a text box from an Otsu-thresholded crop, used to tell
+/// bold display titles from regular body text.
+fn ink_density(gray: &GrayImage, bbox: [f32; 4]) -> Option<f32> {
+    let (w, h) = gray.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let x0 = bbox[0].floor().clamp(0.0, (w - 1) as f32) as u32;
+    let y0 = bbox[1].floor().clamp(0.0, (h - 1) as f32) as u32;
+    let x1 = bbox[2].ceil().clamp(x0 as f32 + 1.0, w as f32) as u32;
+    let y1 = bbox[3].ceil().clamp(y0 as f32 + 1.0, h as f32) as u32;
+    let crop = image::imageops::crop_imm(gray, x0, y0, x1 - x0, y1 - y0).to_image();
+    let level = imageproc::contrast::otsu_level(&crop);
+    let dark = crop.pixels().filter(|p| p[0] <= level).count();
+    Some(dark as f32 / (crop.width() * crop.height()).max(1) as f32)
+}
+
+fn median_opt(values: &mut [f32]) -> Option<f32> {
+    if values.is_empty() {
+        None
+    } else {
+        Some(median(values))
+    }
+}
+
 /// Groups recognised lines into paragraphs using blank-line gaps, paragraph
-/// indentation and short sentence-ending lines, then applies the shared line
-/// joining/French spacing cleanup.
-fn group_paragraphs(lines: &[RecognizedLine], source_lang: &str) -> String {
+/// indentation and short sentence-ending lines, then classifies display titles
+/// (centered / larger font) and their alignment/bold styling.
+fn group_paragraphs(
+    lines: &[RecognizedLine],
+    source_lang: &str,
+    image: &DynamicImage,
+    _image_width: f32,
+) -> Vec<ParagraphBlock> {
     if lines.is_empty() {
-        return String::new();
+        return Vec::new();
     }
     let mut heights: Vec<f32> = lines.iter().map(height).collect();
     let median_height = median(&mut heights);
@@ -262,48 +300,131 @@ fn group_paragraphs(lines: &[RecognizedLine], source_lang: &str) -> String {
         paragraphs.push(current);
     }
 
-    let raw = paragraphs
+    let col_left = long_lines_left(lines).unwrap_or(median_left);
+    let col_right = long_lines_right(lines).unwrap_or(median_right);
+    let col_center = (col_left + col_right) / 2.0;
+    let col_width = (col_right - col_left).max(1.0);
+    let gray = image.to_luma8();
+
+    struct Draft {
+        text: String,
+        lines: Vec<RecognizedLine>,
+        bbox: [f32; 4],
+        line_height: f32,
+        title: bool,
+        align: String,
+    }
+    let mut drafts: Vec<Draft> = Vec::with_capacity(paragraphs.len());
+    for paragraph in paragraphs {
+        let raw = paragraph
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let text = postprocess_page_text(&raw, source_lang);
+        if text.trim().is_empty() {
+            continue;
+        }
+        let mut bbox = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for line in &paragraph {
+            bbox[0] = bbox[0].min(line.bbox[0]);
+            bbox[1] = bbox[1].min(line.bbox[1]);
+            bbox[2] = bbox[2].max(line.bbox[2]);
+            bbox[3] = bbox[3].max(line.bbox[3]);
+        }
+        let mut line_heights: Vec<f32> = paragraph.iter().map(|l| height(l)).collect();
+        let line_height = median(&mut line_heights);
+        let center = (bbox[0] + bbox[2]) / 2.0;
+        let width = bbox[2] - bbox[0];
+        let centered = (center - col_center).abs() <= col_width * 0.07 && width <= col_width * 0.82;
+        let right_aligned = (bbox[2] - col_right).abs() <= col_width * 0.05
+            && (bbox[0] - col_left) > col_width * 0.15;
+        let short = text.chars().count() <= 120 && paragraph.len() <= 3;
+        let large = line_height >= median_height * 1.22 && width <= col_width * 0.88;
+        let title = short && (centered || large);
+        let align = if centered {
+            "center"
+        } else if right_aligned {
+            "right"
+        } else {
+            "left"
+        };
+        drafts.push(Draft {
+            text,
+            lines: paragraph.into_iter().cloned().collect(),
+            bbox,
+            line_height,
+            title,
+            align: align.to_string(),
+        });
+    }
+
+    // Bold detection compares title ink coverage with body text coverage.
+    let mut body_densities: Vec<f32> = drafts
         .iter()
-        .map(|paragraph| {
-            paragraph
-                .iter()
-                .map(|line| line.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
+        .filter(|d| !d.title)
+        .filter_map(|d| ink_density(&gray, d.bbox))
+        .collect();
+    let body_density = median_opt(&mut body_densities);
+    drafts
+        .into_iter()
+        .map(|draft| {
+            let density = ink_density(&gray, draft.bbox);
+            let bold = draft.title
+                && match (density, body_density) {
+                    (Some(title_density), Some(body)) => title_density > body * 1.12,
+                    _ => false,
+                };
+            let _ = (draft.lines, draft.line_height);
+            ParagraphBlock {
+                text: draft.text,
+                title: draft.title,
+                align: draft.align,
+                bold,
+            }
         })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    postprocess_page_text(&raw, source_lang)
+        .collect()
 }
 
-pub fn recognize_page(image: &DynamicImage, source_lang: &str) -> Result<(String, f64), String> {
-    let lines = recognize_raw(image)?;
+fn long_lines_left(lines: &[RecognizedLine]) -> Option<f32> {
+    let mut heights: Vec<f32> = lines.iter().map(height).collect();
+    let median_height = median(&mut heights).max(1.0);
+    let mut lefts: Vec<f32> = lines
+        .iter()
+        .filter(|l| l.bbox[2] - l.bbox[0] > median_height * 4.0)
+        .map(|l| l.bbox[0])
+        .collect();
+    median_opt(&mut lefts)
+}
+
+fn long_lines_right(lines: &[RecognizedLine]) -> Option<f32> {
+    let mut heights: Vec<f32> = lines.iter().map(height).collect();
+    let median_height = median(&mut heights).max(1.0);
+    let mut rights: Vec<f32> = lines
+        .iter()
+        .filter(|l| l.bbox[2] - l.bbox[0] > median_height * 4.0)
+        .map(|l| l.bbox[2])
+        .collect();
+    median_opt(&mut rights)
+}
+
+pub fn recognize_page(engine: &OcrEngine, image: &DynamicImage, source_lang: &str) -> Result<RecognizedPage, String> {
+    let (image_width, image_height) = (image.width() as f32, image.height() as f32);
+    let lines = recognize_raw(engine, image)?;
     let lines = filter_to_text_column(lines);
+    let lines = remove_page_numbers(lines, image_height);
     let mut lines = merge_same_baseline(lines);
     sort_reading_order(&mut lines);
-    let text = group_paragraphs(&lines, source_lang);
-    Ok((text, weighted_confidence(&lines)))
+    let blocks = group_paragraphs(&lines, source_lang, image, image_width);
+    Ok(RecognizedPage { blocks, confidence: weighted_confidence(&lines) })
 }
 
-pub fn recognize_cover(image: &DynamicImage, source_lang: &str) -> Result<RecognizedCover, String> {
-    let lines = merge_same_baseline(recognize_raw(image)?);
+pub fn recognize_cover(engine: &OcrEngine, image: &DynamicImage, source_lang: &str) -> Result<RecognizedCover, String> {
+    let lines = merge_same_baseline(recognize_raw(engine, image)?);
     let (title, subtitle) = cover::parse_cover_lines(&lines, source_lang);
     let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
     let confidence = weighted_confidence(&lines);
     Ok(RecognizedCover { title, subtitle, text, lines, confidence })
-}
-
-pub fn recognize_paragraphs(image: &DynamicImage, source_lang: &str) -> Result<Vec<String>, String> {
-    let (text, _) = recognize_page(image, source_lang)?;
-    let paragraphs: Vec<String> = text
-        .split("\n\n")
-        .map(|block| block.trim().to_string())
-        .filter(|block| !block.is_empty())
-        .collect();
-    if paragraphs.is_empty() {
-        return Err("no text was recognised in the image".into());
-    }
-    Ok(paragraphs)
 }
 
 #[cfg(test)]
@@ -324,23 +445,38 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs OCR_PAGE_PATH pointing at a page photo"]
-    fn ppocr_probe() {
-        let path = std::env::var("OCR_PAGE_PATH").expect("OCR_PAGE_PATH");
-        let image = image::open(&path).expect("image");
-        let started = std::time::Instant::now();
-        match recognize_page(&image, "fr") {
-            Ok((text, conf)) => eprintln!("PP-OCR {}ms conf={conf}\n{text}", started.elapsed().as_millis()),
-            Err(err) => eprintln!("PP-OCR error after {}ms: {err}", started.elapsed().as_millis()),
-        }
+    fn removes_bottom_page_numbers_at_center_left_or_right() {
+        let line = |text: &str, x0: f32, y0: f32| RecognizedLine {
+            text: text.into(),
+            bbox: [x0, y0, x0 + 80.0, y0 + 30.0],
+            confidence: 100.0,
+        };
+        let lines = vec![
+            line("13", 500.0, 100.0),
+            line("12", 40.0, 950.0),
+            line("11", 500.0, 950.0),
+            line("- 10 -", 900.0, 950.0),
+            RecognizedLine { text: "Préventions".into(), bbox: [100.0, 950.0, 300.0, 990.0], confidence: 100.0 },
+        ];
+        let kept = remove_page_numbers(lines, 1000.0);
+        let texts: Vec<&str> = kept.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, vec!["13", "Préventions"]);
     }
 
     #[test]
-    #[ignore = "needs OCR_COVER_PATH pointing at a cover photo"]
-    fn ppocr_cover_probe() {
-        let path = std::env::var("OCR_COVER_PATH").expect("OCR_COVER_PATH");
-        let image = image::open(&path).expect("image");
-        let result = recognize_cover(&image, "fr").expect("cover");
-        eprintln!("title={:?} subtitle={:?} text={:?}", result.title, result.subtitle, result.text);
+    fn classifies_centered_large_title_and_leaves_body_alone() {
+        let image = DynamicImage::new_rgb8(1000, 1000);
+        let title = RecognizedLine { text: "Introduction".into(), bbox: [380.0, 100.0, 620.0, 160.0], confidence: 100.0 };
+        let body1 = RecognizedLine { text: "La France se dit nation civique.".into(), bbox: [50.0, 320.0, 950.0, 360.0], confidence: 100.0 };
+        let body2 = RecognizedLine { text: "Elle a raison.".into(), bbox: [50.0, 370.0, 950.0, 410.0], confidence: 100.0 };
+        let blocks = group_paragraphs(&[title, body1, body2], "fr", &image, 1000.0);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].title);
+        assert_eq!(blocks[0].align, "center");
+        assert_eq!(blocks[0].text, "Introduction");
+        assert!(!blocks[1].title);
+        assert_eq!(blocks[1].align, "left");
     }
+
+
 }

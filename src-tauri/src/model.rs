@@ -30,12 +30,54 @@ pub enum SourceFormat {
     Text,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// Display alignment captured from the source page for title elements.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ParagraphAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+impl ParagraphAlign {
+    pub fn from_name(value: &str) -> Self {
+        match value.to_ascii_lowercase().as_str() {
+            "center" => Self::Center,
+            "right" => Self::Right,
+            "justify" => Self::Justify,
+            _ => Self::Left,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Paragraph {
     pub id: String,
     pub text: String,
     #[serde(default)]
     pub heading: bool,
+    /// Title element: rendered as a heading/title and skipped by translation.
+    #[serde(default)]
+    pub title: bool,
+    /// Alignment captured from OCR/layout; `Left` for ordinary prose.
+    #[serde(default, skip_serializing_if = "is_left")]
+    pub align: ParagraphAlign,
+    /// Bold styling captured from the source page title.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+}
+
+fn is_left(align: &ParagraphAlign) -> bool {
+    matches!(align, ParagraphAlign::Left)
+}
+
+impl Paragraph {
+    /// Titles/headings are display-only elements that the translator skips.
+    pub fn is_title(&self) -> bool {
+        self.title || self.heading
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -186,15 +228,21 @@ mod tests {
                 title: Some("One".into()),
                 thumbnail_data_url: None,
                 paragraphs: vec![
-                    Paragraph { id: String::new(), text: "A".into(), heading: false },
-                    Paragraph { id: String::new(), text: "B".into(), heading: false },
+                    Paragraph { id: String::new(), text: "A".into(), heading: false,
+                        ..Default::default()
+},
+                    Paragraph { id: String::new(), text: "B".into(), heading: false,
+                        ..Default::default()
+},
                 ],
             },
             Chapter {
                 id: String::new(),
                 title: None,
                 thumbnail_data_url: None,
-                paragraphs: vec![Paragraph { id: String::new(), text: "C".into(), heading: false }],
+                paragraphs: vec![Paragraph { id: String::new(), text: "C".into(), heading: false,
+                    ..Default::default()
+}],
             },
         ];
         Book::assign_ids(&mut chapters);

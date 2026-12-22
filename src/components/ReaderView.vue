@@ -65,9 +65,13 @@ const chapterTitle = computed(() => {
   if (!c) return "";
   const title = c.title?.trim();
   if (title) return title;
-  const firstHeading = c.paragraphs.find((p) => p.heading);
+  const firstHeading = c.paragraphs.find((p) => isTitle(p));
   return firstHeading?.text.trim() || `Chapter ${chapterIndex.value + 1}`;
 });
+
+function isTitle(paragraph: Paragraph): boolean {
+  return paragraph.heading || !!paragraph.title;
+}
 
 /** If the first paragraph repeats the chapter title, show the title once only. */
 const visibleParagraphs = computed<Paragraph[]>(() => {
@@ -75,7 +79,7 @@ const visibleParagraphs = computed<Paragraph[]>(() => {
   if (!c) return [];
   const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
   const first = c.paragraphs[0];
-  if (first && first.heading && norm(first.text) === norm(chapterTitle.value)) {
+  if (first && isTitle(first) && norm(first.text) === norm(chapterTitle.value)) {
     return c.paragraphs.slice(1);
   }
   return c.paragraphs;
@@ -90,7 +94,7 @@ function recordFor(paragraphId: string): TranslationRecord | null {
 }
 
 const translatedInChapter = computed(
-  () => visibleParagraphs.value.filter((p) => recordFor(p.id) !== null).length,
+  () => visibleParagraphs.value.filter((p) => !isTitle(p) && recordFor(p.id) !== null).length,
 );
 
 /* ---------- flags ---------- */
@@ -589,9 +593,15 @@ onBeforeUnmount(() => {
               @pointerleave="cancelLongPress"
             >
               <component
-                :is="paragraph.heading ? 'h3' : 'p'"
+                :is="isTitle(paragraph) ? 'h3' : 'p'"
                 class="pair-original"
-                :class="{ 'is-heading': paragraph.heading, 'is-flagged': isFlagged(paragraph.id) }"
+                :class="{
+                  'is-heading': isTitle(paragraph),
+                  'is-centered': paragraph.align === 'center',
+                  'is-right': paragraph.align === 'right',
+                  'is-bold': !!paragraph.bold,
+                  'is-flagged': !isTitle(paragraph) && isFlagged(paragraph.id),
+                }"
                 :lang="book.source_lang"
                 @click="onOriginalClick(paragraph.id)"
               >{{ paragraph.text }}</component>
@@ -605,15 +615,18 @@ onBeforeUnmount(() => {
               >{{ revealed[paragraph.id] ? flagReason(paragraph.id) : "Flagged for review. Tap to see why." }}</button>
 
               <component
-                :is="paragraph.heading ? 'h3' : 'p'"
-                v-if="view !== 'original' && recordFor(paragraph.id)"
+                :is="isTitle(paragraph) ? 'h3' : 'p'"
+                v-if="view !== 'original' && !isTitle(paragraph) && recordFor(paragraph.id)"
                 class="pair-translation"
-                :class="{ 'is-heading': paragraph.heading, 'is-new': fresh.has(paragraph.id) }"
+                :class="{
+                  'is-heading': isTitle(paragraph),
+                  'is-new': fresh.has(paragraph.id),
+                }"
                 :lang="targetLang"
               >{{ recordFor(paragraph.id)!.text }}</component>
 
               <button
-                v-if="view !== 'translation' && !recordFor(paragraph.id) && !runningForBook"
+                v-if="view !== 'translation' && !isTitle(paragraph) && !recordFor(paragraph.id) && !runningForBook"
                 class="pair-translate"
                 type="button"
                 title="Translate this paragraph only"

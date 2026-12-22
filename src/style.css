@@ -1461,6 +1461,21 @@ select {
   margin-top: 0;
 }
 
+.pair-original.is-heading.is-centered,
+.pair-translation.is-heading.is-centered {
+  text-align: center;
+}
+
+.pair-original.is-heading.is-right,
+.pair-translation.is-heading.is-right {
+  text-align: right;
+}
+
+.pair-original.is-heading.is-bold,
+.pair-translation.is-heading.is-bold {
+  font-weight: 700;
+}
+
 .pair-translation.is-heading {
   color: var(--translation-ink);
 }

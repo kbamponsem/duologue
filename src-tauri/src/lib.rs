@@ -5,6 +5,7 @@ mod models;
 mod ocr_glm;
 mod ocr;
 mod pipeline;
+mod recognition;
 mod state;
 mod store;
 mod translate;
@@ -406,6 +407,7 @@ fn import_book(
     data_base64: String,
     source_lang: Option<String>,
     ocr_text: Option<String>,
+    ocr_blocks: Option<Vec<ocr::OcrBlock>>,
 ) -> Result<Book, String> {
     let payload = data_base64
         .split_once("base64,")
@@ -424,19 +426,26 @@ fn import_book(
         .source_lang
         .clone();
     let source_lang = source_lang.unwrap_or(default_source);
-    let book = match ocr_text {
-        Some(text) if matches!(
-            std::path::Path::new(&file_name)
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .as_deref(),
-            Some("png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "bmp" | "heic")
-        ) =>
-        {
-            ingest::ingest_ocr_text(&file_name, &text, &source_lang).map_err(|e| e.to_string())?
+    let is_image = matches!(
+        std::path::Path::new(&file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff" | "bmp" | "heic")
+    );
+    let book = if is_image {
+        match (ocr_blocks, ocr_text) {
+            (Some(blocks), _) if !blocks.is_empty() => {
+                ingest::ingest_ocr_blocks(&file_name, blocks, &source_lang).map_err(|e| e.to_string())?
+            }
+            (_, Some(text)) => {
+                ingest::ingest_ocr_text(&file_name, &text, &source_lang).map_err(|e| e.to_string())?
+            }
+            _ => ingest_bytes(&file_name, &bytes, &source_lang).map_err(|e| e.to_string())?,
         }
-        _ => ingest_bytes(&file_name, &bytes, &source_lang).map_err(|e| e.to_string())?,
+    } else {
+        ingest_bytes(&file_name, &bytes, &source_lang).map_err(|e| e.to_string())?
     };
     save_book(&state.data_dir, &book).map_err(|e| e.to_string())?;
     Ok(book)
@@ -870,8 +879,9 @@ fn capture_details(
 }
 
 /// Recognises one photographed page and appends it as the next chapter
-/// ("Page N"). `ocr_text` is text recognised on the device (PP-OCRv5 or GLM); when
-/// it is absent the built-in fallback engine reads the image. Existing
+/// ("Page N"). `ocr_blocks` carries structured layout/title metadata from the
+/// device OCR; `ocr_text` is plain text; when both are absent the built-in
+/// engine reads the image. Existing
 /// paragraph ids stay stable because ids are assigned in reading order, so
 /// translations already made remain valid.
 #[tauri::command]
@@ -880,12 +890,27 @@ fn capture_page(
     book_id: String,
     data_base64: String,
     ocr_text: Option<String>,
+    ocr_blocks: Option<Vec<ocr::OcrBlock>>,
 ) -> Result<Book, String> {
     let bytes = decode_capture_image(&data_base64)?;
     let mut book = load_book(&state.data_dir, &book_id).map_err(|e| e.to_string())?;
-    let paragraphs = match ocr_text {
-        Some(text) => ingest::image::paragraphs_from_ocr(&text),
-        None => ingest::image::recognize_paragraphs(&bytes, &book.source_lang).map_err(|e| e.to_string())?,
+    let paragraphs: Vec<model::Paragraph> = match ocr_blocks {
+        Some(blocks) if !blocks.is_empty() => blocks
+            .into_iter()
+            .map(ocr::paragraph_from_block)
+            .filter(|p| !p.text.trim().is_empty())
+            .collect(),
+        _ => match ocr_text {
+            Some(text) => ingest::image::paragraphs_from_ocr(&text)
+                .into_iter()
+                .map(|text| model::Paragraph { id: String::new(), text, ..Default::default() })
+                .collect(),
+            None => ingest::image::recognize_blocks(&bytes, &book.source_lang)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(ocr::paragraph_from_block)
+                .collect(),
+        },
     };
     if paragraphs.is_empty() {
         return Err("no text was recognised in the image".into());
@@ -895,10 +920,7 @@ fn capture_page(
         id: String::new(),
         title: Some(format!("Page {}", book.chapters.len() + 1)),
         thumbnail_data_url: thumbnail,
-        paragraphs: paragraphs
-            .into_iter()
-            .map(|text| model::Paragraph { id: String::new(), text, heading: false })
-            .collect(),
+        paragraphs,
     });
     Book::assign_ids(&mut book.chapters);
     book.capture_complete = false;
@@ -1058,8 +1080,12 @@ mod export_tests {
             title: Some("Chapter One".into()),
             thumbnail_data_url: None,
             paragraphs: vec![
-                Paragraph { id: String::new(), text: "Chapter One".into(), heading: true },
-                Paragraph { id: String::new(), text: "It was a bright cold day in April.".into(), heading: false },
+                Paragraph { id: String::new(), text: "Chapter One".into(), heading: true,
+                    ..Default::default()
+},
+                Paragraph { id: String::new(), text: "It was a bright cold day in April.".into(), heading: false,
+                    ..Default::default()
+},
             ],
         }];
         Book::assign_ids(&mut chapters);
@@ -1177,7 +1203,9 @@ mod page_removal_tests {
             id: String::new(),
             title: None,
             thumbnail_data_url: None,
-            paragraphs: vec![Paragraph { id: String::new(), text: "Hello.".into(), heading: false }],
+            paragraphs: vec![Paragraph { id: String::new(), text: "Hello.".into(), heading: false,
+                ..Default::default()
+}],
         }];
         Book::assign_ids(&mut chapters);
         let mut book = build_book("English book", None, SourceFormat::Text, "en", chapters, b"en");
@@ -1212,7 +1240,8 @@ mod page_removal_tests {
                     id: String::new(),
                     text: format!("Texte de la page {}", index + 1),
                     heading: false,
-                }],
+                    ..Default::default()
+}],
             })
             .collect();
         Book::assign_ids(&mut chapters);

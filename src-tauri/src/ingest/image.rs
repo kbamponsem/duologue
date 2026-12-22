@@ -1,4 +1,4 @@
-use crate::model::{normalize_ws, Chapter, Paragraph};
+use crate::model::{normalize_ws, Chapter};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -13,16 +13,16 @@ pub enum OcrError {
 
 /// Recognises text on encoded image bytes (JPEG, PNG, WebP, BMP, TIFF) with
 /// PP-OCRv5 and returns paragraphs.
-pub fn recognize_paragraphs(image_bytes: &[u8], source_lang: &str) -> Result<Vec<String>, OcrError> {
+pub fn recognize_blocks(image_bytes: &[u8], source_lang: &str) -> Result<Vec<crate::ocr::OcrBlock>, OcrError> {
     let decoded = image::load_from_memory(image_bytes).map_err(|e| OcrError::Image(e.to_string()))?;
     if decoded.width() == 0 || decoded.height() == 0 {
         return Err(OcrError::Image("the image has no pixels".into()));
     }
-    let paragraphs = crate::ocr::recognize_paragraphs(&decoded, source_lang).map_err(OcrError::Engine)?;
-    if paragraphs.is_empty() {
+    let blocks = crate::ocr::recognize_blocks(&decoded, source_lang).map_err(OcrError::Engine)?;
+    if blocks.is_empty() {
         return Err(OcrError::Empty);
     }
-    Ok(paragraphs)
+    Ok(blocks)
 }
 
 /// Splits cover OCR text into a title and an optional subtitle. The cover is
@@ -111,19 +111,12 @@ pub fn ocr_image(
     bytes: &[u8],
     source_lang: &str,
 ) -> Result<Vec<Chapter>, OcrError> {
-    let paragraphs = recognize_paragraphs(bytes, source_lang)?;
+    let blocks = recognize_blocks(bytes, source_lang)?;
     Ok(vec![Chapter {
         id: String::new(),
         title: Some("Page 1".into()),
         thumbnail_data_url: None,
-        paragraphs: paragraphs
-            .into_iter()
-            .map(|text| Paragraph {
-                id: String::new(),
-                text,
-                heading: false,
-            })
-            .collect(),
+        paragraphs: blocks.into_iter().map(crate::ocr::paragraph_from_block).collect(),
     }])
 }
 
@@ -145,7 +138,8 @@ mod tests {
     fn ocr_reads_text_from_an_image() {
         // Fixture generated from a plain text page (see README "Tests").
         let bytes = include_bytes!("../../tests/fixtures/ocr-page.png");
-        let paragraphs = recognize_paragraphs(bytes, "fr").expect("ocr should read the fixture page");
+        let blocks = recognize_blocks(bytes, "fr").expect("ocr should read the fixture page");
+        let paragraphs: Vec<String> = blocks.into_iter().map(|block| block.text).collect();
         let joined = paragraphs.join(" ").to_lowercase();
         assert!(joined.contains("montagne"), "unexpected OCR output: {joined}");
         assert!(joined.contains("guide"), "unexpected OCR output: {joined}");

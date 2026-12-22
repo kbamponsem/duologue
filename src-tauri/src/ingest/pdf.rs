@@ -33,7 +33,8 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<Vec<Chapter>, PdfError> {
                     id: String::new(),
                     text,
                     heading: false,
-                })
+                    ..Default::default()
+})
                 .collect(),
         });
     }

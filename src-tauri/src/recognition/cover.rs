@@ -1,7 +1,7 @@
 //! Cover title/subtitle extraction from PP-OCRv5 lines or plain text.
 
-use super::postprocess::postprocess_page_text;
-use super::ppocr::RecognizedLine;
+use super::page::RecognizedLine;
+use super::text::postprocess_page_text;
 
 fn has_text(line: &str) -> bool {
     line.chars().filter(|c| c.is_alphanumeric()).count() >= 2

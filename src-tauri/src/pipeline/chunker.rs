@@ -254,6 +254,10 @@ pub fn chunk_book(book: &Book, cfg: &ChunkConfig) -> Vec<Chunk> {
         let mut previous: Option<String> = None;
 
         for paragraph in &chapter.paragraphs {
+            // Titles/headings are display-only elements; the translator skips them.
+            if paragraph.is_title() {
+                continue;
+            }
             let parts = if paragraph.heading {
                 vec![paragraph.text.trim().to_string()]
             } else {
@@ -331,7 +335,9 @@ mod tests {
             thumbnail_data_url: None,
             paragraphs: paragraphs
                 .iter()
-                .map(|t| Paragraph { id: String::new(), text: (*t).to_string(), heading: false })
+                .map(|t| Paragraph { id: String::new(), text: (*t).to_string(), heading: false,
+                    ..Default::default()
+})
                 .collect(),
         }];
         Book::assign_ids(&mut chapters);
@@ -405,13 +411,17 @@ mod tests {
                 id: String::new(),
                 title: None,
                 thumbnail_data_url: None,
-                paragraphs: vec![Paragraph { id: String::new(), text: "A.".into(), heading: false }],
+                paragraphs: vec![Paragraph { id: String::new(), text: "A.".into(), heading: false,
+                    ..Default::default()
+}],
             },
             Chapter {
                 id: String::new(),
                 title: None,
                 thumbnail_data_url: None,
-                paragraphs: vec![Paragraph { id: String::new(), text: "B.".into(), heading: false }],
+                paragraphs: vec![Paragraph { id: String::new(), text: "B.".into(), heading: false,
+                    ..Default::default()
+}],
             },
         ];
         Book::assign_ids(&mut chapters);
@@ -432,6 +442,36 @@ mod tests {
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].chapter_index, 0);
         assert_eq!(chunks[1].chapter_index, 1);
+    }
+
+    #[test]
+    fn titles_and_headings_are_not_translation_units() {
+        let mut chapters = vec![Chapter {
+            id: String::new(),
+            title: Some("Chapitre".into()),
+            thumbnail_data_url: None,
+            paragraphs: vec![
+                Paragraph { id: String::new(), text: "Introduction".into(), heading: true, title: true, ..Default::default() },
+                Paragraph { id: String::new(), text: "Un paragraphe à traduire.".into(), heading: false, ..Default::default() },
+            ],
+        }];
+        Book::assign_ids(&mut chapters);
+        let b = Book {
+            id: "b".into(),
+            title: "t".into(),
+            subtitle: None,
+            author: None,
+            source_format: SourceFormat::Text,
+            source_lang: "fr".into(),
+            target_lang: None,
+            created_at: 0,
+            chapters,
+            cover_data_url: None,
+            capture_complete: false,
+        };
+        let chunks = chunk_book(&b, &ChunkConfig::default());
+        let units: Vec<&str> = chunks.iter().flat_map(|c| c.units.iter().map(|u| u.text.as_str())).collect();
+        assert_eq!(units, vec!["Un paragraphe à traduire."]);
     }
 
     #[test]

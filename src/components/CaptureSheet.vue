@@ -14,6 +14,7 @@ import {
   ocrPage,
   ocrPageGlm,
   setBookLanguages,
+  type PageOcrResult,
 } from "../api";
 import type { Book, Chapter, OcrEngineInfo } from "../types";
 import { fullTitle } from "../types";
@@ -279,29 +280,34 @@ async function drainPages() {
       const row = pending.value.find((item) => item.key === job.key);
       if (!row) continue;
       row.status = "reading";
-      let text: string | null = null;
+      let recognized: PageOcrResult | null = null;
       const imageUrl = `data:${job.mime};base64,${job.base64}`;
       const selectedEngine = pageEngines.value.find((engine) => engine.id === pageEngine.value);
       if (selectedEngine?.backend === "glm") {
         try {
-          text = (await ocrPageGlm(imageUrl, pairSource.value)).text;
+          recognized = await ocrPageGlm(imageUrl, pairSource.value);
         } catch (err) {
           // GLM-OCR failed (for example out of memory): fall back to PP-OCRv5.
           console.warn("GLM-OCR failed, falling back to PP-OCRv5", err);
         }
       }
-      if (text === null) {
+      if (recognized === null) {
         try {
-          text = (await ocrPage(imageUrl, pairSource.value)).text;
+          recognized = await ocrPage(imageUrl, pairSource.value);
         } catch (err) {
           // The OCR runtime could not run; let the backend's built-in engine try.
           console.warn("device OCR failed, falling back to built-in OCR", err);
-          text = null;
+          recognized = null;
         }
       }
       row.status = "saving";
       try {
-        const updated = await capturePage(job.bookId, job.base64, text);
+        const updated = await capturePage(
+          job.bookId,
+          job.base64,
+          recognized?.text ?? null,
+          recognized?.blocks ?? null,
+        );
         book.value = updated;
         emit("updated", updated);
         pending.value = pending.value.filter((item) => item.key !== job.key);

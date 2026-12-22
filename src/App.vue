@@ -368,6 +368,7 @@ async function onImportConfirm(startTranslating: boolean, sourceLang = "fr", tar
   importStatus.value = "";
   try {
     let ocrText: string | null = null;
+    let ocrBlocks: import("./api").OcrBlock[] | null = null;
     const isImage =
       pending.mime.startsWith("image/") || /\.(png|jpe?g|webp|tiff?|bmp|heic)$/i.test(pending.fileName);
     if (isImage) {
@@ -389,19 +390,25 @@ async function onImportConfirm(startTranslating: boolean, sourceLang = "fr", tar
       }
       if (useGlm) {
         try {
-          ocrText = (await ocrPageGlm(imageUrl, chosenSource)).text;
+          const result = await ocrPageGlm(imageUrl, chosenSource);
+          ocrText = result.text;
+          ocrBlocks = result.blocks;
         } catch (err) {
           console.warn("GLM-OCR failed, falling back to PP-OCRv5", err);
           ocrText = null;
+          ocrBlocks = null;
         }
       }
       if (ocrText === null) {
         try {
-          ocrText = (await ocrPage(imageUrl, chosenSource)).text;
+          const result = await ocrPage(imageUrl, chosenSource);
+          ocrText = result.text;
+          ocrBlocks = result.blocks;
         } catch (err) {
           // OCR runtime unavailable: let the backend's built-in engine try.
           console.warn("device OCR failed, falling back to built-in OCR", err);
           ocrText = null;
+          ocrBlocks = null;
         }
       }
       if (ocrText !== null && !ocrText.trim()) {
@@ -409,7 +416,7 @@ async function onImportConfirm(startTranslating: boolean, sourceLang = "fr", tar
       }
     }
     importStatus.value = isImage ? "Adding the book to your library…" : "";
-    let book = await importBook(pending.fileName, pending.base64, chosenSource, { ocrText });
+    let book = await importBook(pending.fileName, pending.base64, chosenSource, { ocrText, ocrBlocks });
     book = await setBookLanguages(book.id, chosenSource, chosenTarget);
     importOpen.value = false;
     pendingImport.value = null;

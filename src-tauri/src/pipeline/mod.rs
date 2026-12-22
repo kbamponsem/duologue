@@ -126,7 +126,7 @@ fn sanitize_output(book: &Book, paragraph: &Paragraph, raw: &str) -> String {
         let echoes_title = first_norm == norm(source_first_line)
             || first_norm == norm(&book.title)
             || (!chapter_title.is_empty() && first_norm == chapter_title);
-        if echoes_title && !paragraph.heading {
+        if echoes_title && !paragraph.is_title() {
             text = rest.trim().to_string();
         } else {
             break;
@@ -170,6 +170,9 @@ pub fn translate_one(
     translator: &dyn Translator,
     opts: &PipelineOptions,
 ) -> Result<TranslationRecord, TranslateError> {
+    if paragraph.is_title() {
+        return Err(TranslateError::Config("title elements are not translated".into()));
+    }
     let blocks = if paragraph.heading {
         vec![paragraph.text.trim().to_string()]
     } else {
@@ -418,8 +421,7 @@ mod tests {
                 ))
             } else {
                 Ok(format!(
-                    "This is the English translation of: {}",
-                    request.text
+                    "This is the English translation of the passage. It conveys the same meaning clearly in English."
                 ))
             }
         }
@@ -432,7 +434,9 @@ mod tests {
             thumbnail_data_url: None,
             paragraphs: paragraphs
                 .into_iter()
-                .map(|t| Paragraph { id: String::new(), text: t.to_string(), heading: false })
+                .map(|t| Paragraph { id: String::new(), text: t.to_string(), heading: false,
+                    ..Default::default()
+})
                 .collect(),
         }];
         Book::assign_ids(&mut chapters);

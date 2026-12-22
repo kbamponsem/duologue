@@ -30,16 +30,23 @@ export async function importBook(
   fileName: string,
   dataBase64: string,
   sourceLang: string,
-  source?: { ocrText?: string | null; mime?: string },
+  source?: { ocrText?: string | null; ocrBlocks?: OcrBlock[] | null; mime?: string },
 ): Promise<Book> {
   if (browserPreview) {
-    return browser.browserImportBook(fileName, dataBase64, sourceLang, source?.ocrText ?? null);
+    return browser.browserImportBook(
+      fileName,
+      dataBase64,
+      sourceLang,
+      source?.ocrText ?? null,
+      source?.ocrBlocks ?? null,
+    );
   }
   return invoke<Book>("import_book", {
     fileName,
     dataBase64,
     sourceLang,
     ocrText: source?.ocrText ?? null,
+    ocrBlocks: source?.ocrBlocks ?? null,
   });
 }
 
@@ -167,10 +174,18 @@ export interface OcrLine {
   bbox: [number, number, number, number];
 }
 
+export interface OcrBlock {
+  text: string;
+  title: boolean;
+  align: "left" | "center" | "right" | "justify" | string;
+  bold: boolean;
+}
+
 export interface PageOcrResult {
   text: string;
   confidence: number;
   psm: number;
+  blocks: OcrBlock[];
 }
 
 export interface CoverOcrResult {
@@ -240,9 +255,10 @@ export async function capturePage(
   bookId: string,
   dataBase64: string,
   ocrText: string | null = null,
+  ocrBlocks: OcrBlock[] | null = null,
 ): Promise<Book> {
-  if (browserPreview) return browser.browserCapturePage(bookId, dataBase64, ocrText);
-  return invoke<Book>("capture_page", { bookId, dataBase64, ocrText });
+  if (browserPreview) return browser.browserCapturePage(bookId, dataBase64, ocrText, ocrBlocks);
+  return invoke<Book>("capture_page", { bookId, dataBase64, ocrText, ocrBlocks });
 }
 
 export async function captureRemovePage(bookId: string, chapterId: string): Promise<Book> {
