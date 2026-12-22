@@ -1,0 +1,81 @@
+[package]
+name = "book-reader-translator"
+version = "0.1.0"
+description = "Duologue — local-first bilingual book translation (EN <-> FR) for desktop and mobile"
+authors = ["you"]
+edition = "2024"
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "book_reader_translator_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+roxmltree = "0.21"
+pdf-extract = "0.12"
+base64 = "0.22"
+unicode-normalization = "0.1"
+regex = "1"
+# `blocking` + `json` for local llama-server (plain HTTP on 127.0.0.1).
+# `rustls-no-provider` + ring adds HTTPS for downloading GGUF models from
+# Hugging Face without depending on a platform TLS stack.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Mozilla CA bundle used with our own rustls config for model downloads, so the
+# Android build does not need the JNI/Kotlin rustls-platform-verifier setup.
+webpki-roots = "1"
+# In-process llama.cpp for iOS / Android / desktop. Built with `--features embedded-llm`.
+llama-cpp-2 = { version = "0.1.161", optional = true }
+ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff"] }
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+tesseract-rs = "0.6.1"
+
+[features]
+default = []
+# In-process llama.cpp via llama-cpp-2. Combine with a GPU backend:
+#   macOS/iOS:  --features embedded-llm,metal
+#   Android:    --features embedded-llm,vulkan   (or plain CPU without it)
+embedded-llm = ["dep:llama-cpp-2", "llama-cpp-2?/mtmd"]
+metal = ["llama-cpp-2?/metal"]
+vulkan = ["llama-cpp-2?/vulkan"]
+opencl = ["llama-cpp-2?/opencl"]
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+# The debug APK is used for on-device testing and ships unoptimised Rust by
+# default. Image preprocessing loops (millions of pixels per photo), JPEG/PNG
+# decoding and French post-processing are far too slow without optimisation, so
+# optimise the OCR crate and the image codecs used by it even in dev builds.
+[profile.dev.package.book-reader-translator]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.tesseract-rs]
+opt-level = 2

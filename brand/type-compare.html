@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Duologue typography — compare two views</title>
+<style>
+html, body { margin: 0; height: 100%; background: #F1E6D2; font-family: "Hanken Grotesk", system-ui, sans-serif; }
+.compare { display: grid; grid-template-columns: 1fr 1fr; height: 100vh; gap: 0; }
+.frame { display: flex; flex-direction: column; min-width: 0; border-right: 1px solid #D9C6A6; }
+.frame:last-child { border-right: 0; }
+.frame iframe { flex: 1; width: 100%; border: 0; background: #F1E6D2; }
+</style>
+</head>
+<body>
+<div class="compare">
+  <div class="frame"><iframe src="type-view-a.html" title="View A: Oi leads"></iframe></div>
+  <div class="frame"><iframe src="type-view-b.html" title="View B: BBH Bartle leads"></iframe></div>
+</div>
+</body>
+</html>
