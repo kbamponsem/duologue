@@ -15,7 +15,7 @@ I would like to submit the following apps to Orion Store.
   {
     "name": "Duologue",
     "id": "duologue",
-    "description": "Local-first French ⇄ English book translator. Import EPUB, PDF, text files or photograph a physical book: on-device OCR reads each page, an on-device LLM translates paragraph by paragraph, and you read the original and translation side by side or export a bilingual EPUB 3. No account, no cloud, no tracking.",
+    "description": "Local-first multilingual book translator. Import EPUB, PDF, text files or photograph a physical book: on-device OCR reads each page, an on-device LLM translates paragraph by paragraph between languages, and you read the original and translation side by side or export a bilingual EPUB 3. No account, no cloud, no tracking.",
     "icon": "https://raw.githubusercontent.com/kbamponsem/duologue/main/src-tauri/icons/icon.png",
     "repoUrl": "https://github.com/kbamponsem/duologue",
     "githubRepo": "kbamponsem/duologue",

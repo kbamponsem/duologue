@@ -1,6 +1,6 @@
 # Duologue — Local Bilingual Book Translator
 
-A local-first **French ⇄ English** book translator built with **Vue 3 + TypeScript + Rust (Tauri 2)** for desktop and mobile (Android / iOS).
+A local-first **multilingual** book translator built with **Vue 3 + TypeScript + Rust (Tauri 2)** for desktop and mobile (Android / iOS).
 
 Import an **EPUB, PDF, text file or photos of a physical book**, the app splits it into chapters and paragraphs, translates every paragraph **on-device** with a small translation-specialised LLM (GGUF via llama.cpp), shows each original paragraph with its translation directly underneath as a preview, and exports the result as a **bilingual EPUB 3** (original paragraph followed by the translated paragraph) to read in Google Play Books or any other EPUB reader.
 
@@ -62,7 +62,7 @@ pnpm test:rust                 # cargo test: chunking, prompts, validation, pipe
 | Model catalog + GGUF download with progress/cancel + "Use" switcher | done (bundled catalog, remote catalog URL, custom GGUF URL) |
 | Embedded llama.cpp runtime (`llama-cpp-2`) | feature-gated (`embedded-llm`), see `docs/MOBILE.md` |
 | Browser preview fallback | done (mock only) |
-| Full FR→EN and EN→FR directions | done (pair selector; books never translate into their own language) |
+| Multilingual translation | done: paragraph translation works with any language pair supported by the selected model (books never translate into their own language) |
 
 ## Capturing a physical book
 
@@ -86,7 +86,7 @@ The capture lives in the library storage from the first photo, so closing the ap
 
 ## Models
 
-Open **Setup → Model** to download and switch translation models. The bundled catalog lists translation-specialised GGUF models that load in the bundled llama.cpp runtime and support French ⇄ English:
+Open **Setup → Model** to download and switch translation models. The bundled catalog lists translation-specialised GGUF models that load in the bundled llama.cpp runtime and support many languages:
 
 | Model | Quant / size | Licence | Notes |
 |---|---|---|---|
