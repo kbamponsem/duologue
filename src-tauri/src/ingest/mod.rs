@@ -123,8 +123,10 @@ pub fn ingest_ocr_blocks(
         id: String::new(),
         title: Some("Page 1".into()),
         thumbnail_data_url: None,
+        page_number: None,
         paragraphs,
-    };
+        ..Default::default()
+};
     Ok(build_book(&title, None, SourceFormat::Image, source_lang, vec![chapter], file_name.as_bytes()))
 }
 
@@ -145,6 +147,7 @@ pub fn ingest_ocr_text(
         id: String::new(),
         title: Some("Page 1".into()),
         thumbnail_data_url: None,
+        page_number: None,
         paragraphs: paragraphs
             .into_iter()
             .map(|text| Paragraph { id: String::new(), text, heading: false,
@@ -189,8 +192,10 @@ pub fn parse_text(text: &str) -> Vec<Chapter> {
                     id: String::new(),
                     title: current_title.take(),
                     thumbnail_data_url: None,
+                    page_number: None,
                     paragraphs: std::mem::take(&mut paragraphs),
-                });
+                    ..Default::default()
+});
             }
             let heading = normalize_ws(heading.trim_start_matches('#'));
             current_title = Some(heading.clone());
@@ -215,8 +220,10 @@ pub fn parse_text(text: &str) -> Vec<Chapter> {
             id: String::new(),
             title: current_title,
             thumbnail_data_url: None,
+            page_number: None,
             paragraphs,
-        });
+            ..Default::default()
+});
     }
     chapters.retain(|c| !c.paragraphs.is_empty());
     chapters

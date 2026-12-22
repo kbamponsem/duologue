@@ -19,6 +19,8 @@ pub struct PipelineOptions {
     pub target_lang: String,
     pub glossary: Vec<(String, String)>,
     pub chunk: ChunkConfig,
+    /// Limit this run to one chapter (captured pages are chapters).
+    pub chapter_index: Option<usize>,
 }
 
 impl PipelineOptions {
@@ -29,6 +31,7 @@ impl PipelineOptions {
             target_lang: target_lang.to_string(),
             glossary: Vec::new(),
             chunk: ChunkConfig::default(),
+            chapter_index: None,
         }
     }
 }
@@ -253,7 +256,10 @@ pub fn run_pipeline(
     on_checkpoint: &mut dyn FnMut(&TranslationStore),
 ) -> Result<PipelineSummary, PipelineError> {
     let started = Instant::now();
-    let chunks = chunk_book(book, &opts.chunk);
+    let mut chunks = chunk_book(book, &opts.chunk);
+    if let Some(index) = opts.chapter_index {
+        chunks.retain(|chunk| chunk.chapter_index == index);
+    }
     let total_units: usize = chunks.iter().map(|c| c.units.len()).sum();
 
     let mut completed_units = 0usize;
@@ -432,6 +438,7 @@ mod tests {
             id: String::new(),
             title: Some("Chapitre un".into()),
             thumbnail_data_url: None,
+            page_number: None,
             paragraphs: paragraphs
                 .into_iter()
                 .map(|t| Paragraph { id: String::new(), text: t.to_string(), heading: false,
@@ -608,6 +615,7 @@ mod tests {
                 max_units_per_chunk: 3,
                 context_chars: 100,
             },
+            chapter_index: None,
         };
         let translator = FakeTranslator { fail_on: None };
         let mut store = TranslationStore::new(&book.id, "fr");
@@ -664,6 +672,50 @@ mod tests {
         let summary = run_pipeline(&book, &mut store, &translator, &opts, &cancel, &mut |_| {}, &mut |_| {}).unwrap();
         assert_eq!(summary.translated_paragraphs, 1);
         assert_eq!(summary.cached_paragraphs, 0);
+    }
+
+    #[test]
+    fn pipeline_can_be_scoped_to_one_chapter() {
+        let mut chapters = vec![
+            Chapter {
+                id: String::new(),
+                title: Some("One".into()),
+                thumbnail_data_url: None,
+                page_number: None,
+                paragraphs: vec![Paragraph { id: String::new(), text: "First page text.".into(), ..Default::default() }],
+            },
+            Chapter {
+                id: String::new(),
+                title: Some("Two".into()),
+                thumbnail_data_url: None,
+                page_number: None,
+                paragraphs: vec![Paragraph { id: String::new(), text: "Second page text.".into(), ..Default::default() }],
+            },
+        ];
+        Book::assign_ids(&mut chapters);
+        let book = Book {
+            id: "book-scope".into(),
+            title: "Titre".into(),
+            subtitle: None,
+            author: None,
+            source_format: SourceFormat::Image,
+            source_lang: "en".into(),
+            target_lang: None,
+            created_at: 0,
+            chapters,
+            cover_data_url: None,
+            capture_complete: false,
+        };
+        let mut opts = PipelineOptions::new("en", "fr");
+        opts.chapter_index = Some(1);
+        let translator = FakeTranslator { fail_on: None };
+        let mut store = TranslationStore::new(&book.id, "fr");
+        let cancel = AtomicBool::new(false);
+        let summary = run_pipeline(&book, &mut store, &translator, &opts, &cancel, &mut |_| {}, &mut |_| {}).unwrap();
+        assert_eq!(summary.total_units, 1);
+        assert_eq!(summary.translated_paragraphs, 1);
+        assert!(store.entries.contains_key("p-000002"));
+        assert!(!store.entries.contains_key("p-000001"));
     }
 
     #[test]

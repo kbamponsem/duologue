@@ -87,9 +87,10 @@ export async function startTranslation(
   bookId: string,
   targetLang: string,
   force = false,
+  chapterIndex: number | null = null,
 ): Promise<void> {
-  if (browserPreview) return browser.browserStartTranslation(bookId, targetLang);
-  return invoke<void>("start_translation", { bookId, targetLang, force });
+  if (browserPreview) return browser.browserStartTranslation(bookId, targetLang, chapterIndex);
+  return invoke<void>("start_translation", { bookId, targetLang, force, chapterIndex });
 }
 
 export async function cancelTranslation(bookId: string): Promise<void> {
@@ -112,6 +113,15 @@ export async function translateParagraph(
     targetLang,
     force,
   });
+}
+
+export async function confirmTranslation(
+  bookId: string,
+  paragraphId: string,
+  targetLang: string,
+): Promise<TranslationRecord> {
+  if (browserPreview) return browser.browserConfirmTranslation(bookId, paragraphId, targetLang);
+  return invoke<TranslationRecord>("confirm_translation", { bookId, paragraphId, targetLang });
 }
 
 export async function exportBilingualEpub(bookId: string, targetLang: string): Promise<string> {
@@ -186,6 +196,7 @@ export interface PageOcrResult {
   confidence: number;
   psm: number;
   blocks: OcrBlock[];
+  page_number: number | null;
 }
 
 export interface CoverOcrResult {
@@ -256,14 +267,20 @@ export async function capturePage(
   dataBase64: string,
   ocrText: string | null = null,
   ocrBlocks: OcrBlock[] | null = null,
+  pageNumber: number | null = null,
 ): Promise<Book> {
-  if (browserPreview) return browser.browserCapturePage(bookId, dataBase64, ocrText, ocrBlocks);
-  return invoke<Book>("capture_page", { bookId, dataBase64, ocrText, ocrBlocks });
+  if (browserPreview) return browser.browserCapturePage(bookId, dataBase64, ocrText, ocrBlocks, pageNumber);
+  return invoke<Book>("capture_page", { bookId, dataBase64, ocrText, ocrBlocks, pageNumber });
 }
 
 export async function captureRemovePage(bookId: string, chapterId: string): Promise<Book> {
   if (browserPreview) return browser.browserCaptureRemovePage(bookId, chapterId);
   return invoke<Book>("capture_remove_page", { bookId, chapterId });
+}
+
+export async function captureReorderPages(bookId: string, chapterIds: string[]): Promise<Book> {
+  if (browserPreview) return browser.browserCaptureReorderPages(bookId, chapterIds);
+  return invoke<Book>("capture_reorder_pages", { bookId, chapterIds });
 }
 
 export async function captureFinish(bookId: string): Promise<Book> {

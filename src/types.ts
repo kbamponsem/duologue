@@ -18,6 +18,8 @@ export interface Chapter {
   title: string | null;
   /** Small data-URL thumbnail of a captured page photo. */
   thumbnail_data_url?: string | null;
+  /** Printed page number read from the bottom of a captured page photo. */
+  page_number?: number | null;
   paragraphs: Paragraph[];
 }
 
@@ -178,6 +180,7 @@ export interface JobInfo {
   status: "running" | "paused" | "complete" | "failed";
   progress: Progress | null;
   error: string | null;
+  chapterIndex?: number | null;
 }
 
 export const LANGUAGES: Record<string, string> = {

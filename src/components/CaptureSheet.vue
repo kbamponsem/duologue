@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import AppSheet from "./AppSheet.vue";
 import {
   captureCover,
@@ -7,6 +7,7 @@ import {
   captureFinish,
   capturePage,
   captureRemovePage,
+  captureReorderPages,
   captureStart,
   getOcrEngines,
   ocrCover,
@@ -17,7 +18,6 @@ import {
   type PageOcrResult,
 } from "../api";
 import type { Book, Chapter, OcrEngineInfo } from "../types";
-import { fullTitle } from "../types";
 import { getPageOcrEngine, setPageOcrEngine, type PageOcrEngine } from "../ocrPreference";
 
 const props = defineProps<{
@@ -54,9 +54,15 @@ const note = ref("");
 
 const confirmRemovePage = ref<string | null>(null);
 const removingPage = ref<string | null>(null);
+const reorderingPages = ref(false);
+const draggingPageId = ref<string | null>(null);
+const dragOverPageId = ref<string | null>(null);
+let pointerDrag: { pointerId: number; fromIndex: number } | null = null;
 const titleDraft = ref("");
 const subtitleDraft = ref("");
 const detailsTouched = ref(false);
+const editingDetails = ref(false);
+const titleInput = ref<HTMLInputElement | null>(null);
 
 const coverReading = ref(false);
 const pairSource = ref<"fr" | "en">("fr");
@@ -106,6 +112,7 @@ function resetFromProps() {
   titleDraft.value = book.value?.title === "Captured book" ? "" : (book.value?.title ?? "");
   subtitleDraft.value = book.value?.subtitle ?? "";
   detailsTouched.value = false;
+  editingDetails.value = false;
   confirmRemovePage.value = null;
   removingPage.value = null;
   error.value = "";
@@ -188,6 +195,9 @@ const pageCount = computed(() => book.value?.chapters.length ?? 0);
 const hasCover = computed(() => !!book.value?.cover_data_url);
 const activePending = computed(() => pending.value.filter((row) => row.status !== "error"));
 const pendingReading = computed(() => activePending.value.length > 0);
+const pageReorderLocked = computed(
+  () => reorderingPages.value || !!removingPage.value || busy.value === "finish" || pendingReading.value,
+);
 const canPreview = computed(() => !!book.value && pageCount.value > 0);
 /** OR gate: a cover on its own, or at least one page (even one still being read), is enough. */
 const canFinish = computed(() => !!book.value && (hasCover.value || pageCount.value > 0 || pending.value.length > 0));
@@ -307,6 +317,7 @@ async function drainPages() {
           job.base64,
           recognized?.text ?? null,
           recognized?.blocks ?? null,
+          recognized?.page_number ?? null,
         );
         book.value = updated;
         emit("updated", updated);
@@ -480,6 +491,120 @@ function dismissPending(key: number) {
   if (!draining && jobs.length === 0) resolveIdle();
 }
 
+async function reorderPages(fromIndex: number, toIndex: number) {
+  const target = book.value;
+  if (!target || fromIndex === toIndex || pageReorderLocked.value) return;
+  const ids = target.chapters.map((chapter) => chapter.id);
+  if (fromIndex < 0 || fromIndex >= ids.length || toIndex < 0 || toIndex >= ids.length) return;
+  const [moved] = ids.splice(fromIndex, 1);
+  ids.splice(toIndex, 0, moved);
+  reorderingPages.value = true;
+  error.value = "";
+  note.value = "";
+  confirmRemovePage.value = null;
+  try {
+    const updated = await captureReorderPages(target.id, ids);
+    book.value = updated;
+    emit("updated", updated);
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : "The page order could not be saved.";
+  } finally {
+    reorderingPages.value = false;
+    draggingPageId.value = null;
+    dragOverPageId.value = null;
+  }
+}
+
+function onPageDragStart(event: DragEvent, chapter: Chapter) {
+  if (pageReorderLocked.value) {
+    event.preventDefault();
+    return;
+  }
+  draggingPageId.value = chapter.id;
+  dragOverPageId.value = chapter.id;
+  event.dataTransfer?.setData("text/plain", chapter.id);
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+}
+
+function onPageDragOver(event: DragEvent, chapter: Chapter) {
+  if (!draggingPageId.value || pageReorderLocked.value || draggingPageId.value === chapter.id) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  dragOverPageId.value = chapter.id;
+}
+
+function onPageDrop(event: DragEvent, chapter: Chapter, index: number) {
+  event.preventDefault();
+  const chapters = book.value?.chapters ?? [];
+  const fromIndex = chapters.findIndex((item) => item.id === draggingPageId.value);
+  draggingPageId.value = null;
+  dragOverPageId.value = null;
+  if (fromIndex >= 0 && fromIndex !== index && chapters[index]?.id === chapter.id) {
+    void reorderPages(fromIndex, index);
+  }
+}
+
+function onPageDragEnd() {
+  draggingPageId.value = null;
+  dragOverPageId.value = null;
+}
+
+function detachPointerDrag() {
+  window.removeEventListener("pointermove", onPagePointerMove);
+  window.removeEventListener("pointerup", onPagePointerUp);
+  window.removeEventListener("pointercancel", onPagePointerCancel);
+}
+
+function pageIndexAtPoint(x: number, y: number): number {
+  const element = document.elementFromPoint(x, y) as HTMLElement | null;
+  const tile = element?.closest<HTMLElement>(".capture-page-tile[data-page-id]");
+  const id = tile?.dataset.pageId;
+  if (!id) return -1;
+  return (book.value?.chapters ?? []).findIndex((chapter) => chapter.id === id);
+}
+
+function startPagePointerDrag(event: PointerEvent, index: number) {
+  if (event.pointerType === "mouse" || pageReorderLocked.value) return;
+  const chapter = book.value?.chapters[index];
+  if (!chapter?.id) return;
+  event.preventDefault();
+  detachPointerDrag();
+  pointerDrag = { pointerId: event.pointerId, fromIndex: index };
+  draggingPageId.value = chapter.id;
+  dragOverPageId.value = chapter.id;
+  window.addEventListener("pointermove", onPagePointerMove, { passive: false });
+  window.addEventListener("pointerup", onPagePointerUp);
+  window.addEventListener("pointercancel", onPagePointerCancel);
+}
+
+function onPagePointerMove(event: PointerEvent) {
+  if (!pointerDrag || event.pointerId !== pointerDrag.pointerId) return;
+  event.preventDefault();
+  const targetIndex = pageIndexAtPoint(event.clientX, event.clientY);
+  const targetId = targetIndex >= 0 ? book.value?.chapters[targetIndex]?.id ?? null : null;
+  if (targetId) dragOverPageId.value = targetId;
+}
+
+function onPagePointerUp(event: PointerEvent) {
+  if (!pointerDrag || event.pointerId !== pointerDrag.pointerId) return;
+  const fromIndex = pointerDrag.fromIndex;
+  const targetIndex = pageIndexAtPoint(event.clientX, event.clientY);
+  pointerDrag = null;
+  detachPointerDrag();
+  draggingPageId.value = null;
+  dragOverPageId.value = null;
+  if (targetIndex >= 0 && targetIndex !== fromIndex) {
+    void reorderPages(fromIndex, targetIndex);
+  }
+}
+
+function onPagePointerCancel() {
+  pointerDrag = null;
+  detachPointerDrag();
+  draggingPageId.value = null;
+  dragOverPageId.value = null;
+}
+
 function onCoverChange(event: Event) {
   const target = event.target as HTMLInputElement;
   void onCoverPicked(target.files?.[0]);
@@ -493,6 +618,18 @@ function onPageChange(event: Event) {
 function onDetailsInput() {
   detailsTouched.value = true;
   note.value = "";
+}
+
+async function toggleDetailsEdit() {
+  if (editingDetails.value) {
+    editingDetails.value = false;
+    await saveDetails();
+    return;
+  }
+  editingDetails.value = true;
+  await nextTick();
+  titleInput.value?.focus();
+  titleInput.value?.select();
 }
 
 async function saveDetails() {
@@ -550,42 +687,41 @@ function pageSnippet(chapter: Chapter): string {
 
 <template>
   <AppSheet :open="open" title="Capture a book" @close="requestClose">
-    <div class="sheet-section">
-      <h3 class="section-title">Languages</h3>
-      <div class="pair-row">
-        <label class="field">
-          <span>Book language</span>
-          <select
-            v-model="pairSource"
-            :disabled="!!busy || coverReading || pendingReading"
-            @change="onPairSourceChange"
-          >
-            <option value="fr">French</option>
-            <option value="en">English</option>
-          </select>
-        </label>
+    <div class="sheet-section capture-languages-section">
+      <div class="capture-languages-row">
+        <h3 class="section-title">Languages</h3>
+        <select
+          v-model="pairSource"
+          class="capture-lang-select"
+          aria-label="Book language"
+          :disabled="!!busy || coverReading || pendingReading"
+          @change="onPairSourceChange"
+        >
+          <option value="fr">FR</option>
+          <option value="en">EN</option>
+        </select>
         <button
-          class="btn btn-quiet swap-btn"
+          class="capture-lang-swap"
           type="button"
           aria-label="Swap book language and target language"
           :disabled="!!busy || coverReading || pendingReading"
           @click="swapPair"
         >
-          Swap
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 8h15m0 0l-4-4m4 4l-4 4M20 16H5m0 0l4-4m-4 4l4 4" />
+          </svg>
         </button>
-        <label class="field">
-          <span>Translate into</span>
-          <select
-            v-model="pairTarget"
-            :disabled="!!busy || coverReading || pendingReading"
-            @change="savePair"
-          >
-            <option value="fr">French</option>
-            <option value="en">English</option>
-          </select>
-        </label>
+        <select
+          v-model="pairTarget"
+          class="capture-lang-select"
+          aria-label="Translate into"
+          :disabled="!!busy || coverReading || pendingReading"
+          @change="savePair"
+        >
+          <option value="fr">FR</option>
+          <option value="en">EN</option>
+        </select>
       </div>
-      <p class="field-help">Saved with this book only.</p>
     </div>
 
     <div class="sheet-section">
@@ -599,7 +735,55 @@ function pageSnippet(chapter: Chapter): string {
             <span class="soft-rect cover-line-loading" aria-hidden="true"></span>
           </template>
           <template v-else>
-            <p v-if="book" class="sheet-lead">{{ fullTitle(book) }}</p>
+            <div v-if="book" class="capture-cover-meta">
+              <div class="capture-cover-text">
+                <p class="sheet-lead">{{ book.title }}</p>
+                <p v-if="book.subtitle" class="meta-line">{{ book.subtitle }}</p>
+              </div>
+              <button
+                class="capture-cover-edit"
+                type="button"
+                :aria-label="editingDetails ? 'Done editing title and subtitle' : 'Edit title and subtitle'"
+                :aria-expanded="editingDetails"
+                :disabled="busy === 'finish'"
+                @click="toggleDetailsEdit"
+              >
+                <svg v-if="editingDetails" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 12l5 5L20 7" />
+                </svg>
+                <svg v-else viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3Z" />
+                  <path d="M13.5 6.5l3 3" />
+                </svg>
+              </button>
+            </div>
+            <div v-if="book && editingDetails" class="capture-cover-edit-fields">
+              <label class="field">
+                <span>Title</span>
+                <input
+                  ref="titleInput"
+                  v-model="titleDraft"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="Book title"
+                  :disabled="busy === 'finish'"
+                  @input="onDetailsInput"
+                  @change="saveDetails"
+                />
+              </label>
+              <label class="field">
+                <span>Subtitle</span>
+                <input
+                  v-model="subtitleDraft"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="Optional"
+                  :disabled="busy === 'finish'"
+                  @input="onDetailsInput"
+                  @change="saveDetails"
+                />
+              </label>
+            </div>
           </template>
           <button class="btn btn-quiet" type="button" :disabled="coverLocked" @click="pickCover">Retake the cover</button>
         </div>
@@ -607,7 +791,7 @@ function pageSnippet(chapter: Chapter): string {
       <template v-else>
         <p class="field-help">
           Photograph the cover first. It becomes the book cover in the library and in the saved EPUB,
-          and the title and subtitle on it are read on this device to fill the fields below.
+          and the title and subtitle on it are read on this device.
         </p>
         <div class="capture-actions">
           <button class="btn btn-primary" type="button" :disabled="coverLocked" @click="pickCover">Photograph the cover</button>
@@ -617,33 +801,6 @@ function pageSnippet(chapter: Chapter): string {
       <input ref="coverInput" class="sr-only" type="file" accept="image/*" capture="environment" @change="onCoverChange" />
       <input ref="coverFileInput" class="sr-only" type="file" accept="image/*" @change="onCoverChange" />
 
-      <div v-if="book" class="capture-details">
-        <label class="field">
-          <span>Title</span>
-          <input
-            v-model="titleDraft"
-            type="text"
-            autocomplete="off"
-            placeholder="Book title"
-            :disabled="busy === 'finish'"
-            @input="onDetailsInput"
-            @change="saveDetails"
-          />
-        </label>
-        <label class="field">
-          <span>Subtitle</span>
-          <input
-            v-model="subtitleDraft"
-            type="text"
-            autocomplete="off"
-            placeholder="Optional"
-            :disabled="busy === 'finish'"
-            @input="onDetailsInput"
-            @change="saveDetails"
-          />
-        </label>
-        <p class="field-help">Most covers put the subtitle under the title. Both fields are filled from the cover when it can be read; edit them any time.</p>
-      </div>
       <p v-if="note" class="field-help capture-status" role="status">{{ note }}</p>
     </div>
 
@@ -651,9 +808,9 @@ function pageSnippet(chapter: Chapter): string {
       <h3 class="section-title">Pages</h3>
       <p class="field-help">
         Photograph the pages one at a time, in reading order. Each photo appears as a page rectangle
-        and is read on this device while you keep going. Tap a page's × to remove it, or the Add page
-        rectangle to photograph the next one. You can start translating, or read along, at any point
-        while capturing.
+        and is read on this device while you keep going. Drag a page to reorder it, tap its × to
+        remove it, or use the Add page rectangle to photograph the next one. You can start
+        translating, or read along, at any point while capturing.
       </p>
       <p v-if="pageCount || pendingReading" class="meta-line">
         {{ pageCount }} {{ pageCount === 1 ? "page" : "pages" }} captured<template v-if="pendingReading">, {{ activePending.length }} being read</template>
@@ -665,7 +822,22 @@ function pageSnippet(chapter: Chapter): string {
         </select>
       </label>
       <ul class="capture-page-grid">
-        <li v-for="(chapter, index) in book?.chapters ?? []" :key="chapter.id ?? index" class="capture-page-tile">
+        <li
+          v-for="(chapter, index) in book?.chapters ?? []"
+          :key="chapter.id ?? index"
+          class="capture-page-tile"
+          :class="{
+            'is-dragging': draggingPageId === chapter.id,
+            'is-drag-over': dragOverPageId === chapter.id && draggingPageId !== chapter.id,
+            'is-locked': pageReorderLocked,
+          }"
+          :data-page-id="chapter.id"
+          :draggable="!pageReorderLocked"
+          @dragstart="onPageDragStart($event, chapter)"
+          @dragover="onPageDragOver($event, chapter)"
+          @drop="onPageDrop($event, chapter, index)"
+          @dragend="onPageDragEnd"
+        >
           <div class="capture-page-rect">
             <img v-if="chapter.thumbnail_data_url" :src="chapter.thumbnail_data_url" alt="" />
             <span v-else class="capture-page-fallback" :title="pageSnippet(chapter)">
@@ -675,7 +847,7 @@ function pageSnippet(chapter: Chapter): string {
             <button
               class="capture-page-remove"
               type="button"
-              :disabled="!!removingPage || busy === 'finish' || pendingReading"
+              :disabled="!!removingPage || busy === 'finish' || pendingReading || reorderingPages"
               :aria-label="confirmRemovePage === chapter.id ? `Confirm remove page ${index + 1}` : `Remove page ${index + 1}`"
               @click="removePage(chapter)"
             >
@@ -688,7 +860,24 @@ function pageSnippet(chapter: Chapter): string {
               }}
             </button>
           </div>
-          <span class="capture-page-caption">Page {{ index + 1 }}</span>
+          <span class="capture-page-caption">
+            <span
+              class="capture-page-grip"
+              title="Drag to reorder"
+              aria-hidden="true"
+              @pointerdown="startPagePointerDrag($event, index)"
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                <circle cx="9" cy="7" r="1.5" />
+                <circle cx="15" cy="7" r="1.5" />
+                <circle cx="9" cy="12" r="1.5" />
+                <circle cx="15" cy="12" r="1.5" />
+                <circle cx="9" cy="17" r="1.5" />
+                <circle cx="15" cy="17" r="1.5" />
+              </svg>
+            </span>
+            Page {{ index + 1 }}
+          </span>
         </li>
         <li
           v-for="(row, index) in pending"

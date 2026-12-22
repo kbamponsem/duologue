@@ -303,7 +303,9 @@ The choice is stored per book in `localStorage` under `lector:view:<bookId>`.
 **Chapters:** opened from the contents button in a sheet listing every chapter in order. Each row
 shows the chapter title and a small translation state: a filled dot for complete, a half dot for
 partial, an empty dot for not started. The current chapter has a 2 px accent bar on its left edge.
-Previous and next chapter controls sit at the bottom of the column, not in the header.
+There are no previous/next chapter buttons at the foot of the column: touch readers turn pages by
+sliding left/right (and tapping the left/right edges), while desktop keeps subtle edge chevrons and
+the chapter scrubber.
 
 **Position:** the last viewed chapter and scroll position are stored per book in `localStorage`
 under `lector:pos:<bookId>`. A thin 2 px accent line at the very top of the viewport shows progress
@@ -318,7 +320,8 @@ from the library." and a single text button "Go to Library".
 Translation runs as a job. Its status lives in the top bar, not in a floating pill, so it never
 covers text.
 
-- **Top bar status:** a 16 px ring in `--accent` filling as progress rises, with the text "Translating, 38 percent" on desktop and only the ring on phones.
+- **Top bar status:** a 16 px ring in `--accent` filling as progress rises, with the text "Translating, 38 percent" on desktop and only the ring on phones. With no job the control reads "Translate" and opens the translation sheet.
+- **Starting translation:** the translation sheet offers "Translate this page" (only the page/chapter you are reading) and "Translate whole book" (every untranslated paragraph). When a job is complete and new pages were added, the same page/book choices appear for the remaining paragraphs.
 - **Status sheet:** tapping the status opens a bottom sheet with: the book title, the current chapter,
   the progress line "412 of 980 paragraphs", the estimated time remaining, a count of paragraphs
   reused from memory, a count of paragraphs flagged, and two buttons. "Pause" (secondary) and

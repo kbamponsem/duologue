@@ -12,6 +12,9 @@ const props = defineProps<{
   canExport: boolean;
   exportPath: string | null;
   untranslated: number;
+  pageUntranslated: number;
+  pageScopeWord: string;
+  canTranslatePage: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -19,7 +22,8 @@ const emit = defineEmits<{
   (e: "pause"): void;
   (e: "resume"): void;
   (e: "stop"): void;
-  (e: "start"): void;
+  (e: "translate-page"): void;
+  (e: "translate-book"): void;
   (e: "retry"): void;
   (e: "open-settings"): void;
   (e: "export"): void;
@@ -168,10 +172,25 @@ function onStopClick() {
       <template v-else-if="untranslated > 0">
         <p class="field-help">
           {{ untranslated }} {{ untranslated === 1 ? "paragraph has" : "paragraphs have" }} not been
-          translated yet, for example because pages were added after the last run.
+          translated yet. Translate the {{ pageScopeWord }} you are reading, or translate the whole book.
         </p>
         <div class="sheet-actions">
-          <button class="btn btn-primary" type="button" @click="emit('start')">Translate new paragraphs</button>
+          <button
+            v-if="canTranslatePage && pageUntranslated > 0"
+            class="btn btn-primary"
+            type="button"
+            @click="emit('translate-page')"
+          >
+            Translate this {{ pageScopeWord }}
+          </button>
+          <button
+            class="btn"
+            :class="{ 'btn-primary': !(canTranslatePage && pageUntranslated > 0) }"
+            type="button"
+            @click="emit('translate-book')"
+          >
+            Translate whole book
+          </button>
           <button class="btn btn-quiet" type="button" @click="emit('close')">Done</button>
         </div>
       </template>
@@ -193,14 +212,29 @@ function onStopClick() {
 
     <template v-else>
       <div class="sheet-section">
-        <p class="sheet-lead">Not translating yet</p>
+        <p class="sheet-lead">Translate</p>
         <p class="field-help">
-          Start translating this book. Every paragraph appears under its original as soon as it is
-          ready, and progress is kept if you pause.
+          Translate the {{ pageScopeWord }} you are reading, or translate the whole book. Every
+          paragraph appears under its original as soon as it is ready, and progress is kept if you pause.
         </p>
       </div>
       <div class="sheet-actions">
-        <button class="btn btn-primary" type="button" @click="emit('start')">Start translating</button>
+        <button
+          v-if="canTranslatePage && pageUntranslated > 0"
+          class="btn btn-primary"
+          type="button"
+          @click="emit('translate-page')"
+        >
+          Translate this {{ pageScopeWord }}
+        </button>
+        <button
+          class="btn"
+          :class="{ 'btn-primary': !(canTranslatePage && pageUntranslated > 0) }"
+          type="button"
+          @click="emit('translate-book')"
+        >
+          Translate whole book
+        </button>
       </div>
       <template v-if="canExport">
         <div class="sheet-actions">

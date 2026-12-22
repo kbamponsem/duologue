@@ -28,8 +28,10 @@ const emit = defineEmits<{
   (e: "open-contents"): void;
   (e: "open-status"): void;
   (e: "add-pages"): void;
-  (e: "start"): void;
+  (e: "translate-page"): void;
+  (e: "translate-book"): void;
   (e: "translate-paragraph", paragraphId: string): void;
+  (e: "confirm-flag", paragraphId: string): void;
   (e: "notify", payload: { text: string; kind?: "info" | "error" }): void;
   (e: "chapter-change", index: number): void;
   (e: "toggle-chrome"): void;
@@ -54,6 +56,8 @@ const touchMenu = ref<{ paragraphId: string; x: number; y: number } | null>(null
 let restoringForChapter: number | null = null;
 let saveTimer: number | undefined;
 let longPressTimer: number | undefined;
+let swipeStart: { x: number; y: number; id: number } | null = null;
+let suppressClickUntil = 0;
 const fadeTimers = new Set<number>();
 
 /* ---------- chapter + text ---------- */
@@ -130,6 +134,14 @@ function toggleReveal(paragraphId: string) {
   revealed.value = { ...revealed.value, [paragraphId]: !revealed.value[paragraphId] };
 }
 
+function saveLocalFlags(bookId: string, flags: Record<string, string>) {
+  try {
+    localStorage.setItem(flagsKey(bookId), JSON.stringify(flags));
+  } catch (err) {
+    console.warn("Could not save review flags", err);
+  }
+}
+
 function toggleLocalFlag(paragraphId: string) {
   const id = props.book?.id;
   if (!id) return;
@@ -137,10 +149,22 @@ function toggleLocalFlag(paragraphId: string) {
   if (next[paragraphId]) delete next[paragraphId];
   else next[paragraphId] = "You marked this paragraph for review.";
   localFlags.value = next;
-  try {
-    localStorage.setItem(flagsKey(id), JSON.stringify(next));
-  } catch {
-    /* storage unavailable */
+  saveLocalFlags(id, next);
+}
+
+function clearLocalFlag(paragraphId: string) {
+  const id = props.book?.id;
+  if (!id || !localFlags.value[paragraphId]) return;
+  const next = { ...localFlags.value };
+  delete next[paragraphId];
+  localFlags.value = next;
+  saveLocalFlags(id, next);
+}
+
+function confirmFlag(paragraphId: string) {
+  clearLocalFlag(paragraphId);
+  if (recordFor(paragraphId)?.status === "needs_review") {
+    emit("confirm-flag", paragraphId);
   }
 }
 
@@ -429,6 +453,7 @@ function onOriginalClick(paragraphId: string) {
 }
 
 function onSurfaceClick(event: MouseEvent) {
+  if (performance.now() < suppressClickUntil) return;
   if (viewMenuOpen.value) {
     viewMenuOpen.value = false;
     return;
@@ -449,6 +474,27 @@ function onSurfaceClick(event: MouseEvent) {
     }
   }
   emit("toggle-chrome");
+}
+
+function onSurfacePointerDown(event: PointerEvent) {
+  if (event.pointerType !== "touch" || !event.isPrimary) return;
+  swipeStart = { x: event.clientX, y: event.clientY, id: event.pointerId };
+}
+
+function onSurfacePointerUp(event: PointerEvent) {
+  if (!swipeStart || swipeStart.id !== event.pointerId) return;
+  const dx = event.clientX - swipeStart.x;
+  const dy = event.clientY - swipeStart.y;
+  swipeStart = null;
+  if (Math.abs(dx) < 56 || Math.abs(dx) <= Math.abs(dy) * 1.4) return;
+  suppressClickUntil = performance.now() + 350;
+  cancelLongPress();
+  touchMenu.value = null;
+  goChapter(dx < 0 ? 1 : -1);
+}
+
+function onSurfacePointerCancel() {
+  swipeStart = null;
 }
 
 function onDocumentPointerDown() {
@@ -564,6 +610,9 @@ onBeforeUnmount(() => {
       :class="{ 'is-justified': reading.justify }"
       :style="{ '--reader-scale': scale }"
       @click="onSurfaceClick"
+      @pointerdown="onSurfacePointerDown"
+      @pointerup="onSurfacePointerUp"
+      @pointercancel="onSurfacePointerCancel"
       @contextmenu.prevent
     >
       <div class="reader-column">
@@ -575,10 +624,20 @@ onBeforeUnmount(() => {
           </header>
 
           <div v-if="view === 'translation' && translatedInChapter === 0" class="chapter-empty">
-            <p>
-              No paragraphs translated yet in this chapter.
-              <button class="btn btn-quiet" type="button" @click="emit('start')">Translate this chapter</button>
-            </p>
+            <p>No paragraphs translated yet on this {{ book.source_format === "image" ? "page" : "chapter" }}.</p>
+            <div class="chapter-empty-actions">
+              <button class="btn btn-primary" type="button" @click="emit('translate-page')">
+                Translate this {{ book.source_format === "image" ? "page" : "chapter" }}
+              </button>
+              <button
+                v-if="book.chapters.length > 1"
+                class="btn btn-quiet"
+                type="button"
+                @click="emit('translate-book')"
+              >
+                Translate whole book
+              </button>
+            </div>
           </div>
 
           <template v-else>
@@ -606,13 +665,20 @@ onBeforeUnmount(() => {
                 @click="onOriginalClick(paragraph.id)"
               >{{ paragraph.text }}</component>
 
-              <button
-                v-if="isFlagged(paragraph.id)"
-                class="review-note"
-                type="button"
-                :aria-expanded="!!revealed[paragraph.id]"
-                @click.stop="toggleReveal(paragraph.id)"
-              >{{ revealed[paragraph.id] ? flagReason(paragraph.id) : "Flagged for review. Tap to see why." }}</button>
+              <div v-if="isFlagged(paragraph.id)" class="review-box">
+                <button
+                  class="review-note"
+                  type="button"
+                  :aria-expanded="!!revealed[paragraph.id]"
+                  @click.stop="toggleReveal(paragraph.id)"
+                >{{ revealed[paragraph.id] ? flagReason(paragraph.id) : "Flagged for review. Tap to see why." }}</button>
+                <button
+                  v-if="revealed[paragraph.id]"
+                  class="review-confirm"
+                  type="button"
+                  @click.stop="confirmFlag(paragraph.id)"
+                >Confirm and clear flag</button>
+              </div>
 
               <component
                 :is="isTitle(paragraph) ? 'h3' : 'p'"
@@ -637,19 +703,6 @@ onBeforeUnmount(() => {
             </div>
           </template>
 
-          <nav class="chapter-foot" aria-label="Chapters">
-            <button class="btn btn-quiet" type="button" :disabled="chapterIndex === 0" @click="goChapter(-1)">
-              Previous chapter
-            </button>
-            <button
-              class="btn btn-quiet"
-              type="button"
-              :disabled="chapterIndex >= book.chapters.length - 1"
-              @click="goChapter(1)"
-            >
-              Next chapter
-            </button>
-          </nav>
         </template>
         <div v-else class="chapter-empty">
           <p v-if="book.source_format === 'image'">No pages captured yet. Add the pages whenever you are ready.</p>

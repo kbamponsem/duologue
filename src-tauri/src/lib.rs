@@ -594,8 +594,14 @@ async fn start_translation(
     book_id: String,
     target_lang: Option<String>,
     force: Option<bool>,
+    chapter_index: Option<usize>,
 ) -> Result<(), String> {
     let book = load_book(&state.data_dir, &book_id).map_err(|e| e.to_string())?;
+    if let Some(index) = chapter_index {
+        if index >= book.chapters.len() {
+            return Err("that page is no longer in the book".into());
+        }
+    }
     let mut settings = state
         .settings
         .lock()
@@ -636,6 +642,7 @@ async fn start_translation(
                 target_lang: target_lang.clone(),
                 glossary: Vec::new(),
                 chunk: ChunkConfig::default(),
+                chapter_index,
             };
 
             let mut store = TranslationStore::load(&data_dir, &book.id, &target_lang)
@@ -749,9 +756,52 @@ async fn translate_paragraph(
             target_lang: target_lang.clone(),
             glossary: Vec::new(),
             chunk: ChunkConfig::default(),
+            chapter_index: None,
         };
         let record = translate_one(&book, &paragraph, translator.as_ref(), &opts)
             .map_err(|e| e.to_string())?;
+        store.put(record.clone());
+        store.save(&data_dir).map_err(|e| e.to_string())?;
+        let _ = app.emit(
+            "translation:paragraph",
+            &ParagraphEvent { book_id: book.id.clone(), record: record.clone() },
+        );
+        Ok(record)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Marks a translated paragraph as reviewed: clears its review warnings and
+/// stores it as an accepted (`ok`) translation.
+#[tauri::command]
+async fn confirm_translation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    book_id: String,
+    paragraph_id: String,
+    target_lang: Option<String>,
+) -> Result<TranslationRecord, String> {
+    let data_dir = state.data_dir.clone();
+    let settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .normalized();
+    tauri::async_runtime::spawn_blocking(move || {
+        let book = load_book(&data_dir, &book_id).map_err(|e| e.to_string())?;
+        let target = effective_target_for(&book, target_lang.as_deref(), &settings.target_lang);
+        let mut store = TranslationStore::load(&data_dir, &book_id, &target)
+            .map_err(|e| e.to_string())?;
+        let record = store
+            .entries
+            .get_mut(&paragraph_id)
+            .ok_or_else(|| "There is no translation to confirm for this paragraph.".to_string())?;
+        record.status = TranslationStatus::Ok;
+        record.warnings.clear();
+        record.updated_at = model::now_secs();
+        let record = record.clone();
         store.put(record.clone());
         store.save(&data_dir).map_err(|e| e.to_string())?;
         let _ = app.emit(
@@ -891,6 +941,7 @@ fn capture_page(
     data_base64: String,
     ocr_text: Option<String>,
     ocr_blocks: Option<Vec<ocr::OcrBlock>>,
+    page_number: Option<u32>,
 ) -> Result<Book, String> {
     let bytes = decode_capture_image(&data_base64)?;
     let mut book = load_book(&state.data_dir, &book_id).map_err(|e| e.to_string())?;
@@ -916,13 +967,41 @@ fn capture_page(
         return Err("no text was recognised in the image".into());
     }
     let thumbnail = ocr::thumbnail_data_url(&bytes);
+    let resolved_page_number = if book.source_format == model::SourceFormat::Image {
+        page_number.or_else(|| ocr::detect_page_number_from_bytes(&bytes))
+    } else {
+        page_number
+    };
     book.chapters.push(model::Chapter {
         id: String::new(),
         title: Some(format!("Page {}", book.chapters.len() + 1)),
         thumbnail_data_url: thumbnail,
+        page_number: resolved_page_number,
         paragraphs,
+        ..Default::default()
     });
-    Book::assign_ids(&mut book.chapters);
+    if book.source_format == model::SourceFormat::Image {
+        // Backfill printed page numbers for pages captured before this field
+        // existed by reading the bottom band of their stored thumbnails.
+        for chapter in book.chapters.iter_mut() {
+            if chapter.page_number.is_none() {
+                if let Some(url) = &chapter.thumbnail_data_url {
+                    if let Some(number) = ocr::detect_page_number_from_data_url(url) {
+                        chapter.page_number = Some(number);
+                    }
+                }
+            }
+        }
+        let order = numbered_page_order(&book.chapters);
+        let identity = order.iter().enumerate().all(|(index, &chapter)| index == chapter);
+        if identity {
+            Book::assign_ids(&mut book.chapters);
+        } else {
+            apply_chapter_order(&state.data_dir, &mut book, order)?;
+        }
+    } else {
+        Book::assign_ids(&mut book.chapters);
+    }
     book.capture_complete = false;
     save_book(&state.data_dir, &book).map_err(|e| e.to_string())?;
     Ok(book)
@@ -978,6 +1057,114 @@ fn capture_remove_page(
     let id_map: HashMap<String, String> = old_ids.into_iter().zip(new_ids).collect();
     remap_translations(&state.data_dir, &book_id, &id_map, &removed_ids)
         .map_err(|e| e.to_string())?;
+    save_book(&state.data_dir, &book).map_err(|e| e.to_string())?;
+    Ok(book)
+}
+
+/// Computes the chapter order with numbered pages sorted by their printed
+/// page number, leaving unnumbered pages in their existing slots.
+fn numbered_page_order(chapters: &[model::Chapter]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..chapters.len()).collect();
+    let slots: Vec<usize> = chapters
+        .iter()
+        .enumerate()
+        .filter(|(_, chapter)| chapter.page_number.is_some())
+        .map(|(index, _)| index)
+        .collect();
+    let mut sorted = slots.clone();
+    sorted.sort_by_key(|&index| chapters[index].page_number.unwrap_or(u32::MAX));
+    for (slot, chapter_index) in slots.into_iter().zip(sorted) {
+        order[slot] = chapter_index;
+    }
+    order
+}
+
+/// Applies a permutation of chapters, renumbers captured pages "Page 1..N"
+/// and remaps translation memory so translations follow their page.
+fn apply_chapter_order(
+    data_dir: &std::path::Path,
+    book: &mut Book,
+    order: Vec<usize>,
+) -> Result<(), String> {
+    let count = book.chapters.len();
+    if order.len() != count {
+        return Err("the page order does not match the captured pages".into());
+    }
+    let mut seen = HashSet::new();
+    for index in &order {
+        if *index >= count || !seen.insert(*index) {
+            return Err("a page appears twice in the new order".into());
+        }
+    }
+    let old_ids_by_chapter: Vec<Vec<String>> = book
+        .chapters
+        .iter()
+        .map(|chapter| chapter.paragraphs.iter().map(|p| p.id.clone()).collect())
+        .collect();
+    let reordered: Vec<model::Chapter> = order.iter().map(|index| book.chapters[*index].clone()).collect();
+    let old_ids_in_new_order: Vec<&Vec<String>> = order.iter().map(|index| &old_ids_by_chapter[*index]).collect();
+    book.chapters = reordered;
+    if book.source_format == model::SourceFormat::Image {
+        for (index, chapter) in book.chapters.iter_mut().enumerate() {
+            chapter.title = Some(format!("Page {}", index + 1));
+        }
+    }
+    Book::assign_ids(&mut book.chapters);
+    let mut id_map: HashMap<String, String> = HashMap::new();
+    for (chapter, old_ids) in book.chapters.iter().zip(old_ids_in_new_order) {
+        for (old_id, paragraph) in old_ids.iter().zip(chapter.paragraphs.iter()) {
+            if !old_id.is_empty() {
+                id_map.insert(old_id.clone(), paragraph.id.clone());
+            }
+        }
+    }
+    remap_translations(data_dir, &book.id, &id_map, &HashSet::new()).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Reorders captured pages to match `chapter_ids` (the complete set of
+/// current chapter ids in the desired order), renumbers them "Page 1..N" and
+/// remaps translation memory so translations follow their page.
+fn reorder_book_pages(
+    data_dir: &std::path::Path,
+    book: &mut Book,
+    chapter_ids: &[String],
+) -> Result<(), String> {
+    if chapter_ids.len() != book.chapters.len() {
+        return Err("the page order does not match the captured pages".into());
+    }
+    let mut index_by_id: HashMap<&str, usize> = HashMap::new();
+    for (index, chapter) in book.chapters.iter().enumerate() {
+        index_by_id.insert(chapter.id.as_str(), index);
+    }
+    let mut order: Vec<usize> = Vec::with_capacity(chapter_ids.len());
+    for id in chapter_ids {
+        let Some(&index) = index_by_id.get(id.as_str()) else {
+            return Err("a page in the new order is no longer in the capture".into());
+        };
+        order.push(index);
+    }
+    apply_chapter_order(data_dir, book, order)
+}
+
+/// Reorders captured pages (chapters) in a capture book. Blocked while a
+/// translation job is running so the job never writes against moving ids.
+#[tauri::command]
+fn capture_reorder_pages(
+    state: State<'_, AppState>,
+    book_id: String,
+    chapter_ids: Vec<String>,
+) -> Result<Book, String> {
+    if state
+        .jobs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains_key(&book_id)
+    {
+        return Err("Stop translating this book before reordering pages.".into());
+    }
+    let mut book = load_book(&state.data_dir, &book_id).map_err(|e| e.to_string())?;
+    reorder_book_pages(&state.data_dir, &mut book, &chapter_ids)?;
     save_book(&state.data_dir, &book).map_err(|e| e.to_string())?;
     Ok(book)
 }
@@ -1079,6 +1266,7 @@ mod export_tests {
             id: String::new(),
             title: Some("Chapter One".into()),
             thumbnail_data_url: None,
+            page_number: None,
             paragraphs: vec![
                 Paragraph { id: String::new(), text: "Chapter One".into(), heading: true,
                     ..Default::default()
@@ -1161,6 +1349,7 @@ pub fn run() {
             start_translation,
             cancel_translation,
             translate_paragraph,
+            confirm_translation,
             export_bilingual_epub,
             get_model_catalog,
             download_model,
@@ -1180,6 +1369,7 @@ pub fn run() {
             capture_details,
             capture_page,
             capture_remove_page,
+            capture_reorder_pages,
             capture_finish
         ])
         .run(tauri::generate_context!())
@@ -1203,6 +1393,7 @@ mod page_removal_tests {
             id: String::new(),
             title: None,
             thumbnail_data_url: None,
+            page_number: None,
             paragraphs: vec![Paragraph { id: String::new(), text: "Hello.".into(), heading: false,
                 ..Default::default()
 }],
@@ -1236,6 +1427,7 @@ mod page_removal_tests {
                 id: String::new(),
                 title: Some(format!("Page {}", index + 1)),
                 thumbnail_data_url: None,
+                page_number: None,
                 paragraphs: vec![Paragraph {
                     id: String::new(),
                     text: format!("Texte de la page {}", index + 1),
@@ -1283,4 +1475,83 @@ mod page_removal_tests {
         assert_eq!(moved.text, "Page 3 translated");
         std::fs::remove_dir_all(dir).ok();
     }
+    #[test]
+    fn printed_page_numbers_auto_sort_new_and_existing_pages() {
+        let chapter = |number: Option<u32>| Chapter { page_number: number, ..Default::default() };
+        let chapters = vec![
+            chapter(Some(13)),
+            chapter(Some(14)),
+            chapter(Some(15)),
+            chapter(Some(17)),
+            chapter(Some(18)),
+            chapter(Some(16)),
+        ];
+        let order = numbered_page_order(&chapters);
+        let numbers: Vec<Option<u32>> = order.into_iter().map(|index| chapters[index].page_number).collect();
+        assert_eq!(numbers, vec![Some(13), Some(14), Some(15), Some(16), Some(17), Some(18)]);
+        // A page with no number stays in its slot while numbered pages sort.
+        let mixed = vec![chapter(Some(2)), chapter(None), chapter(Some(1))];
+        let order = numbered_page_order(&mixed);
+        assert_eq!(order, vec![2, 1, 0]);
+    }
+
+    #[test]
+    fn reordering_pages_renumbers_and_keeps_translations_with_their_pages() {
+        let dir = std::env::temp_dir().join(format!(
+            "brt-reorder-page-{}-{}",
+            std::process::id(),
+            model::now_secs()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut chapters: Vec<Chapter> = (0..3)
+            .map(|index| Chapter {
+                id: String::new(),
+                title: Some(format!("Page {}", index + 1)),
+                thumbnail_data_url: None,
+                page_number: None,
+                paragraphs: vec![Paragraph {
+                    id: String::new(),
+                    text: format!("Texte de la page {}", index + 1),
+                    heading: false,
+                    ..Default::default()
+                }],
+            })
+            .collect();
+        Book::assign_ids(&mut chapters);
+        let old_ids: Vec<String> = chapters
+            .iter()
+            .flat_map(|c| c.paragraphs.iter().map(|p| p.id.clone()))
+            .collect();
+        let mut book = build_book("Capture", None, SourceFormat::Image, "fr", chapters, b"capture");
+        book.id = "cap-reorder".into();
+        save_book(&dir, &book).unwrap();
+        let mut store = TranslationStore::new("cap-reorder", "en");
+        for (index, id) in old_ids.iter().enumerate() {
+            store.put(TranslationRecord {
+                paragraph_id: id.clone(),
+                text: format!("Page {} translated", index + 1),
+                source_hash: model::hash_text(&format!("Texte de la page {}", index + 1)),
+                target_lang: "en".into(),
+                model: "test".into(),
+                status: TranslationStatus::Ok,
+                warnings: vec![],
+                updated_at: 0,
+            });
+        }
+        store.save(&dir).unwrap();
+
+        let chapter_ids: Vec<String> = book.chapters.iter().map(|c| c.id.clone()).collect();
+        reorder_book_pages(&dir, &mut book, &[chapter_ids[2].clone(), chapter_ids[0].clone(), chapter_ids[1].clone()]).unwrap();
+        let titles: Vec<Option<String>> = book.chapters.iter().map(|c| c.title.clone()).collect();
+        assert_eq!(titles, vec![Some("Page 1".into()), Some("Page 2".into()), Some("Page 3".into())]);
+        let texts: Vec<&str> = book.chapters.iter().map(|c| c.paragraphs[0].text.as_str()).collect();
+        assert_eq!(texts, vec!["Texte de la page 3", "Texte de la page 1", "Texte de la page 2"]);
+        assert_eq!(book.chapters[0].paragraphs[0].id, "p-000001");
+        let after = TranslationStore::load(&dir, "cap-reorder", "en").unwrap();
+        assert_eq!(after.entries.get("p-000001").unwrap().text, "Page 3 translated");
+        assert_eq!(after.entries.get("p-000002").unwrap().text, "Page 1 translated");
+        assert_eq!(after.entries.get("p-000003").unwrap().text, "Page 2 translated");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
 }

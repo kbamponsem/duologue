@@ -80,7 +80,7 @@ impl Paragraph {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Chapter {
     pub id: String,
     #[serde(default)]
@@ -88,6 +88,10 @@ pub struct Chapter {
     /// Small JPEG thumbnail of a captured page photo (data URL).
     #[serde(default)]
     pub thumbnail_data_url: Option<String>,
+    /// Printed page number read from the bottom of a captured page photo.
+    /// Used to keep pages in book order when pages are removed/re-added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_number: Option<u32>,
     pub paragraphs: Vec<Paragraph>,
 }
 
@@ -227,6 +231,7 @@ mod tests {
                 id: String::new(),
                 title: Some("One".into()),
                 thumbnail_data_url: None,
+                page_number: None,
                 paragraphs: vec![
                     Paragraph { id: String::new(), text: "A".into(), heading: false,
                         ..Default::default()
@@ -240,6 +245,7 @@ mod tests {
                 id: String::new(),
                 title: None,
                 thumbnail_data_url: None,
+                page_number: None,
                 paragraphs: vec![Paragraph { id: String::new(), text: "C".into(), heading: false,
                     ..Default::default()
 }],

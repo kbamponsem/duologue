@@ -48,6 +48,7 @@ pub struct PageOcrResult {
     pub confidence: f64,
     pub psm: u8,
     pub blocks: Vec<OcrBlock>,
+    pub page_number: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +122,7 @@ pub fn ocr_page(
         confidence: (page.confidence * 10.0).round() / 10.0,
         psm: 0,
         blocks,
+        page_number: page.page_number,
     })
 }
 
@@ -139,7 +141,7 @@ pub fn ocr_page_from_text(raw_text: &str, source_lang: &str) -> PageOcrResult {
             bold: false,
         })
         .collect();
-    PageOcrResult { text, confidence: 100.0, psm: 0, blocks }
+    PageOcrResult { text, confidence: 100.0, psm: 0, blocks, page_number: None }
 }
 
 /// Cover OCR with PP-OCRv5: largest retained text lines form the title, the
@@ -200,6 +202,18 @@ pub fn ocr_cover_from_text(raw_text: &str, source_lang: &str) -> CoverOcrResult 
         confidence: 100.0,
         roi: "text".into(),
     }
+}
+
+/// Reads the printed page number from an image file's bytes.
+pub fn detect_page_number_from_bytes(bytes: &[u8]) -> Option<u32> {
+    let image = image::load_from_memory(bytes).ok()?;
+    recognition::detect_page_number(&image).ok().flatten()
+}
+
+/// Reads the printed page number from a stored thumbnail or data URL.
+pub fn detect_page_number_from_data_url(data_url: &str) -> Option<u32> {
+    let image = image_util::decode_dynamic(data_url).ok()?;
+    recognition::detect_page_number(&image).ok().flatten()
 }
 
 pub fn thumbnail_data_url(bytes: &[u8]) -> Option<String> {

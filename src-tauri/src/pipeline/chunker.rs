@@ -333,6 +333,7 @@ mod tests {
             id: String::new(),
             title: Some("Chapitre".into()),
             thumbnail_data_url: None,
+            page_number: None,
             paragraphs: paragraphs
                 .iter()
                 .map(|t| Paragraph { id: String::new(), text: (*t).to_string(), heading: false,
@@ -411,6 +412,7 @@ mod tests {
                 id: String::new(),
                 title: None,
                 thumbnail_data_url: None,
+                page_number: None,
                 paragraphs: vec![Paragraph { id: String::new(), text: "A.".into(), heading: false,
                     ..Default::default()
 }],
@@ -419,6 +421,7 @@ mod tests {
                 id: String::new(),
                 title: None,
                 thumbnail_data_url: None,
+                page_number: None,
                 paragraphs: vec![Paragraph { id: String::new(), text: "B.".into(), heading: false,
                     ..Default::default()
 }],
@@ -450,6 +453,7 @@ mod tests {
             id: String::new(),
             title: Some("Chapitre".into()),
             thumbnail_data_url: None,
+            page_number: None,
             paragraphs: vec![
                 Paragraph { id: String::new(), text: "Introduction".into(), heading: true, title: true, ..Default::default() },
                 Paragraph { id: String::new(), text: "Un paragraphe à traduire.".into(), heading: false, ..Default::default() },

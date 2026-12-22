@@ -35,6 +35,7 @@ pub struct ParagraphBlock {
 pub struct RecognizedPage {
     pub blocks: Vec<ParagraphBlock>,
     pub confidence: f64,
+    pub page_number: Option<u32>,
 }
 
 pub struct RecognizedCover {
@@ -112,6 +113,20 @@ fn merge_same_baseline(mut lines: Vec<RecognizedLine>) -> Vec<RecognizedLine> {
             let eh = height(existing);
             let overlap = (line.bbox[3].min(existing.bbox[3]) - line.bbox[1].max(existing.bbox[1])).max(0.0);
             if overlap < 0.55 * lh.min(eh) {
+                continue;
+            }
+            // Wrapped lines on a curved page can overlap vertically too, so
+            // same-baseline fragments must share a baseline and be beside each
+            // other, not stacked on top of each other.
+            let line_center = (line.bbox[1] + line.bbox[3]) / 2.0;
+            let existing_center = (existing.bbox[1] + existing.bbox[3]) / 2.0;
+            if (line_center - existing_center).abs() > 0.35 * lh.min(eh) {
+                continue;
+            }
+            let line_w = (line.bbox[2] - line.bbox[0]).max(1.0);
+            let existing_w = (existing.bbox[2] - existing.bbox[0]).max(1.0);
+            let h_overlap = (line.bbox[2].min(existing.bbox[2]) - line.bbox[0].max(existing.bbox[0])).max(0.0);
+            if h_overlap > 0.2 * line_w.min(existing_w) {
                 continue;
             }
             let gap = if line.bbox[0] >= existing.bbox[2] {
@@ -208,13 +223,27 @@ fn line_starts_upper(text: &str) -> bool {
     text.trim_start().chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
 }
 
-fn looks_like_page_number(text: &str) -> bool {
+fn parse_page_number(text: &str) -> Option<u32> {
     let stripped = text
         .trim()
         .trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—' | '.' | '·' | '•' | '|' | '[' | ']' | '(' | ')'));
-    !stripped.is_empty()
-        && stripped.chars().count() <= 6
-        && stripped.chars().all(|c| c.is_ascii_digit())
+    if stripped.is_empty() || stripped.chars().count() > 6 || !stripped.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    stripped.parse::<u32>().ok().filter(|number| *number > 0)
+}
+
+fn looks_like_page_number(text: &str) -> bool {
+    parse_page_number(text).is_some()
+}
+
+fn bottom_page_number(lines: &[RecognizedLine], min_top: f32) -> Option<u32> {
+    lines
+        .iter()
+        .filter(|line| line.bbox[1] >= min_top)
+        .filter_map(|line| parse_page_number(&line.text).map(|number| (line.bbox[3], number)))
+        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(_, number)| number)
 }
 
 /// Removes page numbers sitting in the bottom band of the page (centred or
@@ -270,20 +299,20 @@ fn group_paragraphs(
     let median_left = median(&mut lefts);
     let mut rights: Vec<f32> = lines.iter().map(|l| l.bbox[2]).collect();
     let median_right = median(&mut rights);
-    let mut gaps: Vec<f32> = lines
+    let mut steps: Vec<f32> = lines
         .windows(2)
-        .map(|pair| (pair[1].bbox[1] - pair[0].bbox[3]).max(0.0))
+        .map(|pair| (pair[1].bbox[1] - pair[0].bbox[1]).max(1.0))
         .collect();
-    let median_gap = median(&mut gaps);
+    let median_step = median(&mut steps).max(1.0);
 
     let mut paragraphs: Vec<Vec<&RecognizedLine>> = Vec::new();
     let mut current: Vec<&RecognizedLine> = Vec::new();
     for line in lines {
         let start_new = if let Some(prev) = current.last() {
-            let gap = line.bbox[1] - prev.bbox[3];
-            let indent = line.bbox[0] - median_left;
-            let blank_line = gap > (median_gap * 1.8).max(median_height * 0.75);
-            let indented = indent > median_height * 0.8;
+            let step = line.bbox[1] - prev.bbox[1];
+            let indent = line.bbox[0] - prev.bbox[0];
+            let blank_line = step > median_step * 1.45;
+            let indented = indent > median_height * 0.4;
             let short_end = prev.bbox[2] < median_right - median_height * 1.5
                 && line_ends_sentence(&prev.text)
                 && line_starts_upper(&line.text);
@@ -336,11 +365,11 @@ fn group_paragraphs(
         let line_height = median(&mut line_heights);
         let center = (bbox[0] + bbox[2]) / 2.0;
         let width = bbox[2] - bbox[0];
-        let centered = (center - col_center).abs() <= col_width * 0.07 && width <= col_width * 0.82;
+        let centered = (center - col_center).abs() <= col_width * 0.04 && width <= col_width * 0.75;
         let right_aligned = (bbox[2] - col_right).abs() <= col_width * 0.05
             && (bbox[0] - col_left) > col_width * 0.15;
         let short = text.chars().count() <= 120 && paragraph.len() <= 3;
-        let large = line_height >= median_height * 1.22 && width <= col_width * 0.88;
+        let large = line_height >= median_height * 1.22 && width <= col_width * 0.75;
         let title = short && (centered || large);
         let align = if centered {
             "center"
@@ -412,11 +441,40 @@ pub fn recognize_page(engine: &OcrEngine, image: &DynamicImage, source_lang: &st
     let (image_width, image_height) = (image.width() as f32, image.height() as f32);
     let lines = recognize_raw(engine, image)?;
     let lines = filter_to_text_column(lines);
+    let page_number = bottom_page_number(&lines, image_height * 0.82);
     let lines = remove_page_numbers(lines, image_height);
     let mut lines = merge_same_baseline(lines);
     sort_reading_order(&mut lines);
     let blocks = group_paragraphs(&lines, source_lang, image, image_width);
-    Ok(RecognizedPage { blocks, confidence: weighted_confidence(&lines) })
+    Ok(RecognizedPage { blocks, confidence: weighted_confidence(&lines), page_number })
+}
+
+/// Reads only the printed page number from the bottom band of an image
+/// (used to backfill pages captured before page numbers were stored).
+pub fn detect_page_number_only(engine: &OcrEngine, image: &DynamicImage) -> Result<Option<u32>, String> {
+    let rgb = image.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    if w == 0 || h == 0 {
+        return Ok(None);
+    }
+    let start = (h as f32 * 0.82).floor() as u32;
+    let band_h = h.saturating_sub(start).max(1);
+    let crop = image::imageops::crop_imm(&rgb, 0, start.min(h - 1), w, band_h).to_image();
+    let longest = w.max(band_h) as f32;
+    let scale = (1600.0 / longest).clamp(1.0, 4.0);
+    let resized = if scale > 1.01 {
+        image::imageops::resize(
+            &crop,
+            ((w as f32 * scale).round() as u32).max(1),
+            ((band_h as f32 * scale).round() as u32).max(1),
+            image::imageops::FilterType::Lanczos3,
+        )
+    } else {
+        crop
+    };
+    let lines = recognize_raw(engine, &DynamicImage::ImageRgb8(resized))?;
+    let band_height = h.saturating_sub(start) as f32;
+    Ok(bottom_page_number(&lines, band_height * 0.15))
 }
 
 pub fn recognize_cover(engine: &OcrEngine, image: &DynamicImage, source_lang: &str) -> Result<RecognizedCover, String> {
@@ -432,6 +490,18 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "needs OCR_PAGE_PATH pointing at a page photo"]
+    fn raw_lines_probe() {
+        let path = std::env::var("OCR_PAGE_PATH").expect("OCR_PAGE_PATH");
+        let image = image::open(&path).expect("image");
+        let engine = crate::recognition::engine().expect("engine");
+        let lines = recognize_raw(&engine.ocr, &image).expect("raw");
+        for (i, l) in lines.iter().enumerate() {
+            eprintln!("RAW {i}: bbox={:?} h={:.1} text={:?}", l.bbox, height(l), l.text);
+        }
+    }
+
+    #[test]
     fn merges_split_title_fragments_on_the_same_baseline() {
         let lines = vec![
             RecognizedLine { text: "L'ESCLAVAGE".into(), bbox: [208.0, 294.0, 493.0, 360.0], confidence: 100.0 },
@@ -442,6 +512,14 @@ mod tests {
         let merged = merge_same_baseline(lines);
         assert_eq!(merged.len(), 3);
         assert!(merged.iter().any(|l| l.text == "Christiane Taubira"), "{merged:?}");
+    }
+
+    #[test]
+    fn parses_page_numbers_with_optional_decoration() {
+        assert_eq!(parse_page_number("16"), Some(16));
+        assert_eq!(parse_page_number("- 16 -"), Some(16));
+        assert_eq!(parse_page_number("Introduction"), None);
+        assert_eq!(parse_page_number("0"), None);
     }
 
     #[test]
@@ -461,6 +539,26 @@ mod tests {
         let kept = remove_page_numbers(lines, 1000.0);
         let texts: Vec<&str> = kept.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, vec!["13", "Préventions"]);
+    }
+
+    #[test]
+    fn does_not_merge_stacked_lines_whose_boxes_overlap() {
+        let lines = vec![
+            RecognizedLine { text: "L’ethnologie s’encanailla dans d’exotiques et hiérar-".into(), bbox: [1066.0, 201.0, 1863.0, 289.0], confidence: 100.0 },
+            RecognizedLine { text: "chiques considérations.".into(), bbox: [1029.0, 245.0, 1390.0, 312.0], confidence: 100.0 },
+        ];
+        let merged = merge_same_baseline(lines);
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn short_indented_sentence_is_not_a_title() {
+        let image = DynamicImage::new_rgb8(1000, 1000);
+        let body1 = RecognizedLine { text: "Les sciences dérapèrent en mensurations et thèses".into(), bbox: [50.0, 300.0, 950.0, 340.0], confidence: 100.0 };
+        let body2 = RecognizedLine { text: "fumistes.".into(), bbox: [50.0, 345.0, 200.0, 385.0], confidence: 100.0 };
+        let short = RecognizedLine { text: "Les théories économiques prirent du large.".into(), bbox: [120.0, 390.0, 780.0, 430.0], confidence: 100.0 };
+        let blocks = group_paragraphs(&[body1, body2, short], "fr", &image, 1000.0);
+        assert!(blocks.iter().all(|block| !block.title), "{blocks:?}");
     }
 
     #[test]

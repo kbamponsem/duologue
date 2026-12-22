@@ -264,8 +264,10 @@ pub fn parse_epub(bytes: &[u8]) -> Result<ParsedEpub, EpubError> {
             id: String::new(),
             title: chapter_title,
             thumbnail_data_url: None,
+            page_number: None,
             paragraphs,
-        });
+            ..Default::default()
+});
     }
 
     if chapters.is_empty() {

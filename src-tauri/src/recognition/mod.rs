@@ -61,6 +61,10 @@ impl RecognitionEngine {
         page::recognize_cover(&self.ocr, image, source_lang)
     }
 
+    pub fn detect_page_number(&self, image: &DynamicImage) -> Result<Option<u32>, String> {
+        page::detect_page_number_only(&self.ocr, image)
+    }
+
     pub fn detect_language(&self, text: &str) -> Option<&'static str> {
         self.language.detect(text)
     }
@@ -72,6 +76,11 @@ static ENGINE: OnceLock<Result<RecognitionEngine, String>> = OnceLock::new();
 pub fn engine() -> Result<&'static RecognitionEngine, String> {
     let result = ENGINE.get_or_init(RecognitionEngine::new);
     result.as_ref().map_err(Clone::clone)
+}
+
+/// Reads only the printed page number from the bottom of an image.
+pub fn detect_page_number(image: &DynamicImage) -> Result<Option<u32>, String> {
+    engine()?.detect_page_number(image)
 }
 
 /// Language-aware text cleanup (NFC + line joining/dehyphenation).
@@ -87,6 +96,19 @@ pub fn parse_cover_text(text: &str, source_lang: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "needs OCR_PAGE_PATH pointing at a page photo"]
+    fn ppocr_probe() {
+        let path = std::env::var("OCR_PAGE_PATH").expect("OCR_PAGE_PATH");
+        let image = image::open(&path).expect("image");
+        let engine = engine().expect("engine");
+        let page = engine.recognize_page(&image, "fr").expect("page");
+        eprintln!("PAGE_NUMBER {:?}", page.page_number);
+        for block in &page.blocks {
+            eprintln!("BLOCK title={} align={} bold={} text={:?}", block.title, block.align, block.bold, block.text);
+        }
+    }
 
     #[test]
     fn recognizes_languages_through_lingua() {

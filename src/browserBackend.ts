@@ -434,15 +434,20 @@ async function translateRecord(
 export async function browserStartTranslation(
   bookId: string,
   targetLang?: string,
+  chapterIndex: number | null = null,
 ): Promise<void> {
   const book = await browserGetBook(bookId);
   const target = targetLang ?? state.settings.target_lang;
+  if (chapterIndex !== null && (chapterIndex < 0 || chapterIndex >= book.chapters.length)) {
+    throw new Error("that page is no longer in the book");
+  }
   const job = { cancel: false };
   const previous = state.jobs.get(bookId);
   if (previous) previous.cancel = true;
   state.jobs.set(bookId, job);
 
-  const paragraphs = book.chapters
+  const scopedChapters = chapterIndex === null ? book.chapters : [book.chapters[chapterIndex]];
+  const paragraphs = scopedChapters
     .flatMap((c) => c.paragraphs.map((p) => ({ chapter: c, paragraph: p })))
     .filter(({ paragraph }) => !paragraph.heading && !paragraph.title);
   const store = storeFor(bookId, target);
@@ -548,6 +553,24 @@ export async function browserTranslateParagraph(
   const record = await translateRecord(paragraph, target, state.settings.model_id);
   store.entries[paragraphId] = record;
   store.updated_at = nowSecs();
+  emit("translation:paragraph", { book_id: bookId, record });
+  return record;
+}
+
+export async function browserConfirmTranslation(
+  bookId: string,
+  paragraphId: string,
+  targetLang?: string,
+): Promise<TranslationRecord> {
+  const target = targetLang ?? state.settings.target_lang;
+  const store = storeFor(bookId, target);
+  const existing = store.entries[paragraphId];
+  if (!existing) throw new Error("There is no translation to confirm for this paragraph.");
+  existing.status = "ok";
+  existing.warnings = [];
+  existing.updated_at = nowSecs();
+  store.updated_at = nowSecs();
+  const record = { ...existing };
   emit("translation:paragraph", { book_id: bookId, record });
   return record;
 }
@@ -739,6 +762,7 @@ export async function browserCapturePage(
   _base64: string,
   ocrText: string | null = null,
   ocrBlocks: import("./api").OcrBlock[] | null = null,
+  pageNumber: number | null = null,
 ): Promise<Book> {
   const book = await browserGetBook(bookId);
   const index = book.chapters.length;
@@ -769,6 +793,7 @@ export async function browserCapturePage(
     {
       id: "",
       title: `Page ${index + 1}`,
+      page_number: pageNumber ?? null,
       paragraphs: pageParagraphs,
     },
   ];
@@ -804,6 +829,50 @@ export async function browserCaptureRemovePage(bookId: string, chapterId: string
     const entries: typeof store.entries = {};
     for (const [oldId, record] of Object.entries(store.entries)) {
       if (removedIds.has(oldId)) continue;
+      const newId = idMap.get(oldId) ?? oldId;
+      entries[newId] = { ...record, paragraph_id: newId };
+    }
+    store.entries = entries;
+  }
+  book.chapters = assigned;
+  return { ...book, chapters: book.chapters.map((c) => ({ ...c, paragraphs: [...c.paragraphs] })) };
+}
+
+export async function browserCaptureReorderPages(bookId: string, chapterIds: string[]): Promise<Book> {
+  const book = await browserGetBook(bookId);
+  if (chapterIds.length !== book.chapters.length) {
+    throw new Error("The page order does not match the captured pages.");
+  }
+  const byId = new Map(book.chapters.map((chapter) => [chapter.id, chapter]));
+  const seen = new Set<string>();
+  const ordered: Chapter[] = chapterIds.map((id) => {
+    const chapter = byId.get(id);
+    if (!chapter || seen.has(id)) throw new Error("A page in the new order is no longer in the capture.");
+    seen.add(id);
+    return { ...chapter, paragraphs: chapter.paragraphs.map((p) => ({ ...p })) };
+  });
+  if (book.source_format === "image") {
+    ordered.forEach((chapter, index) => {
+      chapter.title = `Page ${index + 1}`;
+    });
+  }
+  const oldIdsByChapter = new Map<string, string[]>();
+  for (const chapter of book.chapters) {
+    oldIdsByChapter.set(chapter.id, chapter.paragraphs.map((p) => p.id));
+  }
+  const assigned = assignIds(ordered);
+  const idMap = new Map<string, string>();
+  assigned.forEach((chapter, index) => {
+    const oldIds = oldIdsByChapter.get(chapterIds[index]) ?? [];
+    chapter.paragraphs.forEach((paragraph, paragraphIndex) => {
+      const oldId = oldIds[paragraphIndex];
+      if (oldId) idMap.set(oldId, paragraph.id);
+    });
+  });
+  for (const [key, store] of state.stores) {
+    if (!key.startsWith(`${bookId}:`)) continue;
+    const entries: typeof store.entries = {};
+    for (const [oldId, record] of Object.entries(store.entries)) {
       const newId = idMap.get(oldId) ?? oldId;
       entries[newId] = { ...record, paragraph_id: newId };
     }
@@ -888,6 +957,7 @@ export async function browserOcrPage(_dataBase64: string, _sourceLang: string): 
     confidence: 95,
     psm: 0,
     blocks: splitOcrParagraphs(text).map((block) => ({ text: block, title: false, align: "left", bold: false })),
+    page_number: null,
   };
 }
 
