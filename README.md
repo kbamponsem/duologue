@@ -143,17 +143,6 @@ exports/<book>-bilingual-<lang>.epub       exported bilingual books
 
 The bilingual view is reconstructed from the translation store, so re-opening a book shows original + translation pairs immediately. The last viewed chapter per book is stored in `localStorage`.
 
-## Brand
-
-The logo — **two pages, one translated** — is an open book of two mirrored pages, the right-hand
-(translated) page sitting exactly one stem lower in the second ink. Palette: **forest & cream**
-(`#1F3123`, `#BE6C11`, `#CFAC7F`, `#F0DFC1`, from
-[colorhunt.co/palette/1f3123be6c11cfac7ff0dfc1](https://colorhunt.co/palette/1f3123be6c11cfac7ff0dfc1)),
-wordmark in outlined Newsreader. Everything is generated from one geometric source:
-`brand/README.md` documents the construction, clear space and rules; `brand/preview.html` is the
-brand sheet; `scripts/build-brand.py` regenerates the SVG family and `pnpm tauri icon
-brand/icon-manifest.json` regenerates every app icon (desktop, iOS, Android adaptive layers).
-
 ## UI and the bilingual output
 
 The main output of Duologue is a **bilingual EPUB 3** that you read in a normal books app such as
@@ -193,74 +182,3 @@ two-destination shell, banned legacy classes and copy rules.
 Fonts (Newsreader and Hanken Grotesk variable WOFF2) are bundled under `public/fonts/`. The shell
 follows the system light or dark scheme; `?theme=light` or `?theme=dark` forces one for previews.
 Deep links: `#library`, `#read/<bookId>`, `#setup/<section>`.
-
-## Project layout
-
-```
-design.md                  UI design contract v2 (tokens, themes, shell, copy rules) — enforced by pnpm check:design
-brand/                     logo family (SVG), brand sheet, brand guide (brand/README.md)
-scripts/build-brand.py     generates the brand SVG family from one geometry + outlined wordmark
-src-tauri/resources/ocr/ppocr/ PP-OCRv5 mobile detector + Latin recogniser + dictionary
-src-tauri/resources/ocr/french-diacritics.tsv + french-common-unaccented.txt French accent post-processing lexicon
-scripts/check-design.mjs   design contract guard
-scripts/adb-tap.mjs        emulator helper: tap a UI node by text
-public/fonts/              bundled BBH Bartle, Bowlby One, Hanken Grotesk and Newsreader fonts
-src/                       Vue 3 frontend
-  App.vue                  app shell: top bar, two destinations, bottom bar, job state, sheet host
-  api.ts                   typed Tauri invoke/event wrappers + browser-preview switch
-  browserBackend.ts        in-browser fallback (mock translator, sample books, Web Crypto SHA-256 ids)
-  reading.ts               reading preferences, per-book position/view persistence
-  types.ts                 shared types (mirrors Rust serde structs) and copy helpers
-  style.css                the only stylesheet (light/dark tokens, reader themes, all components)
-  components/
-    AppSheet.vue           modal sheet (bottom on phones, right panel on desktop, focus trap)
-    Ring.vue               progress ring (top bar, status sheet, reader header)
-    LibraryView.vue        shelf, add-a-book line, search, drag and drop
-    ImportSheet.vue        file name, detected language, Start translating / Save without translating
-    ReaderView.vue         preview reader: header controls, paper surface, paragraph pairs, long-press menu
-    ChaptersSheet.vue      contents with chapter translation states
-    ReadingSettingsSheet.vue  text size, spacing, typeface, theme, justification
-    StatusSheet.vue        translation progress, pause/stop, Save bilingual book
-    SetupSheet.vue         Languages, Translator, Model, Generation, About (live saving)
-    SetupModels.vue        model list, download progress, Get more models sub-sheet
-    CaptureSheet.vue       physical-copy capture: cover, pages with OCR, read along, finish
-src-tauri/resources/ocr/   PP-OCRv5 models (detector, recogniser, dictionary)
-src-tauri/tests/fixtures/  OCR fixture page used by the Rust test
-src-tauri/src/
-  lib.rs                   Tauri commands + event emission
-  model.rs                 Book / Chapter / Paragraph, ids, hashing
-  recognition/             whole recognition engine shared by OCR and translation
-    mod.rs                 RecognitionEngine facade (OCR + language)
-    page.rs                PP-OCRv5 page/cover text recognition, page-number filter, title/alignment/bold classification
-    cover.rs               cover title/subtitle extraction
-    text.rs                NFC + hyphenation-based line joining
-    language.rs            lingua language recognition
-  ocr/                     picture decode/EXIF, thumbnails, GLM resize and OCR command glue
-    image_util.rs          image utilities
-  ocr_glm.rs               optional GLM-OCR model download + llama.cpp mtmd inference
-  ingest/                  epub.rs (incl. cover), pdf.rs, image.rs (PP-OCRv5 image import + paragraph/title helpers), mod.rs (format detection, text)
-  pipeline/                chunker.rs, prompt.rs, validate.rs, mod.rs (orchestrator)
-  translate/               mod.rs (trait, settings, errors), mock.rs, server.rs, embedded.rs
-  models.rs                bundled catalog, installed records, resumable downloads, delete
-  export.rs                bilingual EPUB 3 builder
-  store.rs                 translation memory + book persistence
-  state.rs                 shared app state (settings, running jobs, downloads)
-docs/PIPELINE.md           volume strategy, chunking, prompts, validation, translation memory
-docs/MOBILE.md             phone LLM strategy, build steps, memory budgets, OCR seam
-```
-
-## Known limitations / next steps
-
-- **Remove from library** deletes the book folder in app data; exported EPUB files already saved to Downloads/exports are kept.
-- **GLM-OCR:** needs ~1.5 GB of RAM for the weights plus compute memory; on low-memory devices (4 GB or emulators) it is slow and may show Android's "not responding" dialog while the first cover is read. Keep the model downloaded only on devices with 6 GB or more. TeleOCR is not supported by llama.cpp yet (its GGUF conversions target other runtimes), so it is not bundled.
-
-- **OCR languages**: PP-OCRv5 currently bundles the Latin recognition model (`ppocrv5_latin_dict.txt`, ~47 Latin-script languages including French and English). Non-Latin scripts need the matching PP-OCRv5 recognition model and dictionary added under `src-tauri/resources/ocr/ppocr/` and selected by language in `recognition/page.rs`.
-- **PP-OCRv5**: the built-in page/cover reader (`pure-onnx-ocr` on tract-onnx, no native ONNX Runtime). Post-processing is generic (`unicode-normalization` + `hyphenation` + `unicode-segmentation`), not tied to French.
-- **Cover ROI**: the native cover pipeline uses a central cover crop (62–78% of the frame) instead of a neural book detector; covers that fill the frame or sit off-centre may need the optional GLM-OCR model for best results.
-- **Capture editing**: pages can be appended, retaken and read, but reordering or deleting a captured page is not implemented yet; capture the pages in reading order. Pages are read in the background while the Capture sheet stays open, so wait for "Reading pages…" to finish before closing the sheet (closing is blocked while OCR is running).
-- **Model-specific prompt templates**: the pipeline uses one instruction prompt that works well across chat-tuned translators. PLaMo/TranslateGemma recommend their own fixed templates for maximum quality — add a per-model prompt profile if needed.
-- **Remote catalog** currently uses the bundled client TLS (`ring`); a production catalog should be pinned to a trusted URL and models should be checksum-verified.
-- **PDF**: only text-layer extraction is implemented; rendered-page PDFs should be treated as images (one page per OCR import) until a PDF rasteriser/OCR adapter is added.
-- **PLaMo 3 Translate (0.8B / 2B / 8B) was removed from the catalog**: those GGUFs declare the `plamo3` tokenizer, which llama.cpp 0.1.161 does not implement (`error loading model vocabulary: unknown tokenizer: 'plamo3'`). The loader returns null, which surfaces as "embedded llama.cpp error: could not load GGUF model ...: null result from llama cpp". They need a newer or patched llama.cpp runtime.
-- **Hy-MT2 1.8B 1.25-bit was removed from the catalog**: that experimental format uses non-standard tensor offsets and stock llama.cpp refuses to load it (`gguf_init_from_reader: tensor ... has offset ... expected ...`). Use the Q4_K_M builds instead.
-- **Embedded llama.cpp** needs CMake + a C/C++ toolchain when enabled; the default scaffold builds without it. Compiled mobile binaries should be profiled per device (memory, thermal throttling, tokens/s).
