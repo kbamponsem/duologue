@@ -182,3 +182,7 @@ two-destination shell, banned legacy classes and copy rules.
 Fonts (Newsreader and Hanken Grotesk variable WOFF2) are bundled under `public/fonts/`. The shell
 follows the system light or dark scheme; `?theme=light` or `?theme=dark` forces one for previews.
 Deep links: `#library`, `#read/<bookId>`, `#setup/<section>`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

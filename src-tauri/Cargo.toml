@@ -1,6 +1,7 @@
 [package]
 name = "book-reader-translator"
 version = "0.1.0"
+license = "MIT"
 description = "Duologue — local-first bilingual book translation (EN <-> FR) for desktop and mobile"
 authors = ["you"]
 edition = "2024"
