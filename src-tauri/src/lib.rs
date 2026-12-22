@@ -238,6 +238,11 @@ fn get_ocr_status(state: State<'_, AppState>) -> ocr_glm::OcrEngineStatus {
     ocr_glm::status(&state.data_dir)
 }
 
+#[tauri::command]
+fn get_ocr_engines(state: State<'_, AppState>) -> Vec<ocr::OcrEngineInfo> {
+    ocr::page_engines(&state.data_dir)
+}
+
 /// Starts downloading the GLM-OCR model pair (decoder + vision projector) in
 /// the background. Progress is reported on `models:progress` with id `glm-ocr`.
 #[tauri::command]
@@ -323,8 +328,7 @@ fn delete_ocr_model(state: State<'_, AppState>) -> Result<(), String> {
     ocr_glm::delete(&state.data_dir).map_err(|e| e.to_string())
 }
 
-/// Full native OCR for a photographed page (Rust preprocessing + Tesseract
-/// PSM 3/4 + Rust NFC/French post-processing).
+/// Page OCR with PP-OCRv5 (`pure-onnx-ocr`) and language-aware post-processing.
 #[tauri::command]
 async fn ocr_page(
     state: State<'_, AppState>,
@@ -337,8 +341,7 @@ async fn ocr_page(
         .map_err(|e| e.to_string())?
 }
 
-/// Full native OCR for a photographed cover (Rust variants + Tesseract PSM
-/// 6/11 + Rust post-processing, scoring and title/subtitle parsing).
+/// Cover OCR with PP-OCRv5 and title/subtitle extraction.
 #[tauri::command]
 async fn ocr_cover(
     state: State<'_, AppState>,
@@ -389,7 +392,7 @@ async fn ocr_cover_glm(
 fn get_runtime_info(state: State<'_, AppState>) -> RuntimeInfo {
     RuntimeInfo {
         embedded_llm: cfg!(feature = "embedded-llm"),
-        // Text recognition (ocrs + bundled models) is compiled into every build.
+        // Text recognition (PP-OCRv5 + bundled models) is compiled into every build.
         ocr: true,
         data_dir: state.data_dir.to_string_lossy().to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -439,6 +442,56 @@ fn import_book(
     Ok(book)
 }
 
+fn opposite_lang(lang: &str) -> String {
+    if lang == "fr" { "en".to_string() } else { "fr".to_string() }
+}
+
+/// Effective target language for a book: its own saved choice first, then the
+/// caller's request, then the global default, never the book's own language.
+fn effective_target_for(book: &model::Book, requested: Option<&str>, configured: &str) -> String {
+    let candidate = book
+        .target_lang
+        .as_deref()
+        .filter(|lang| *lang == "fr" || *lang == "en")
+        .or(requested.filter(|lang| *lang == "fr" || *lang == "en"))
+        .unwrap_or(configured);
+    if candidate == book.source_lang {
+        opposite_lang(&book.source_lang)
+    } else {
+        candidate.to_string()
+    }
+}
+
+/// Sets the translation pair (book language -> translate into) for one book.
+/// The choice is stored on the book, not globally.
+#[tauri::command]
+fn set_book_languages(
+    state: State<'_, AppState>,
+    book_id: String,
+    source_lang: String,
+    target_lang: String,
+) -> Result<Book, String> {
+    if !matches!(source_lang.as_str(), "fr" | "en") || !matches!(target_lang.as_str(), "fr" | "en") {
+        return Err("Unsupported language. Choose French or English.".into());
+    }
+    if source_lang == target_lang {
+        return Err("Books are not translated into their own language.".into());
+    }
+    if state
+        .jobs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains_key(&book_id)
+    {
+        return Err("Stop translating this book before changing its languages.".into());
+    }
+    let mut book = load_book(&state.data_dir, &book_id).map_err(|e| e.to_string())?;
+    book.source_lang = source_lang;
+    book.target_lang = Some(target_lang);
+    save_book(&state.data_dir, &book).map_err(|e| e.to_string())?;
+    Ok(book)
+}
+
 #[tauri::command]
 fn list_library(state: State<'_, AppState>) -> Result<Vec<BookSummary>, String> {
     let configured_target = state
@@ -450,13 +503,9 @@ fn list_library(state: State<'_, AppState>) -> Result<Vec<BookSummary>, String> 
     let books = list_books(&state.data_dir).map_err(|e| e.to_string())?;
     let mut summaries = Vec::with_capacity(books.len());
     for book in books {
-        // A book is never translated into its own language: mirror the
-        // effective target used by the reader.
-        let target_lang = if book.source_lang == configured_target {
-            if configured_target == "fr" { "en".to_string() } else { "fr".to_string() }
-        } else {
-            configured_target.clone()
-        };
+        // Per-book translation pair (falls back to the global default for
+        // books created before target_lang was stored).
+        let target_lang = effective_target_for(&book, None, &configured_target);
         let translated_count = TranslationStore::load(&state.data_dir, &book.id, &target_lang)
             .map(|s| s.translated_count(&book))
             .unwrap_or(0);
@@ -530,7 +579,7 @@ fn save_settings(
 /// job for the whole book. Progress arrives through Tauri events:
 /// `translation:progress`, `translation:paragraph`, `translation:done`, `translation:error`.
 #[tauri::command]
-fn start_translation(
+async fn start_translation(
     app: AppHandle,
     state: State<'_, AppState>,
     book_id: String,
@@ -543,17 +592,16 @@ fn start_translation(
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone();
-    if let Some(target) = target_lang {
-        settings.target_lang = target;
-    }
     settings = settings.normalized();
     settings.validate().map_err(|e| e.to_string())?;
-    let target_lang = if book.source_lang == settings.target_lang {
-        if settings.target_lang == "fr" { "en".to_string() } else { "fr".to_string() }
-    } else {
-        settings.target_lang.clone()
-    };
+    let configured_target = settings.target_lang.clone();
+    let target_lang = effective_target_for(&book, target_lang.as_deref(), &configured_target);
     settings.target_lang = target_lang.clone();
+    if book.target_lang.as_deref() != Some(target_lang.as_str()) {
+        let mut stored = book.clone();
+        stored.target_lang = Some(target_lang.clone());
+        let _ = save_book(&state.data_dir, &stored);
+    }
 
     // Cancel any job already running for this book, then register the new one.
     let cancel = Arc::new(AtomicBool::new(false));
@@ -568,7 +616,9 @@ fn start_translation(
     let app_handle = app.clone();
     let force = force.unwrap_or(false);
 
-    std::thread::spawn(move || {
+    // Run the blocking model work on Tauri's blocking pool so neither the
+    // command handler nor the UI thread is held while pages translate.
+    let _ = tauri::async_runtime::spawn_blocking(move || {
         let job_key = book_id.clone();
         let outcome: Result<(), String> = (|| {
             let translator = create_translator(&settings).map_err(|e| e.to_string())?;
@@ -647,9 +697,10 @@ fn cancel_translation(state: State<'_, AppState>, book_id: String) {
     }
 }
 
-/// Translates a single paragraph synchronously (per-paragraph reader button).
+/// Translates a single paragraph in the background (per-paragraph reader
+/// button) so the reading view stays responsive.
 #[tauri::command]
-fn translate_paragraph(
+async fn translate_paragraph(
     app: AppHandle,
     state: State<'_, AppState>,
     book_id: String,
@@ -657,47 +708,51 @@ fn translate_paragraph(
     target_lang: Option<String>,
     force: Option<bool>,
 ) -> Result<TranslationRecord, String> {
-    let book = load_book(&state.data_dir, &book_id).map_err(|e| e.to_string())?;
-    let paragraph = book
-        .find_paragraph(&paragraph_id)
-        .cloned()
-        .ok_or_else(|| format!("paragraph {paragraph_id} not found"))?;
-
+    let data_dir = state.data_dir.clone();
     let mut settings = state
         .settings
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone();
-    if let Some(target) = target_lang {
-        settings.target_lang = target;
-    }
     settings = settings.normalized();
-    let target_lang = settings.target_lang.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let book = load_book(&data_dir, &book_id).map_err(|e| e.to_string())?;
+        let paragraph = book
+            .find_paragraph(&paragraph_id)
+            .cloned()
+            .ok_or_else(|| format!("paragraph {paragraph_id} not found"))?;
 
-    let mut store = TranslationStore::load(&state.data_dir, &book_id, &target_lang)
-        .map_err(|e| e.to_string())?;
-    let translator = create_translator(&settings).map_err(|e| e.to_string())?;
-    if !force.unwrap_or(false) {
-        if let Some(existing) = store.reusable(&paragraph, &target_lang, &translator.model_id()) {
-            return Ok(existing.clone());
+        let configured_target = settings.target_lang.clone();
+        let target_lang = effective_target_for(&book, target_lang.as_deref(), &configured_target);
+        settings.target_lang = target_lang.clone();
+
+        let mut store = TranslationStore::load(&data_dir, &book_id, &target_lang)
+            .map_err(|e| e.to_string())?;
+        let translator = create_translator(&settings).map_err(|e| e.to_string())?;
+        if !force.unwrap_or(false) {
+            if let Some(existing) = store.reusable(&paragraph, &target_lang, &translator.model_id()) {
+                return Ok(existing.clone());
+            }
         }
-    }
 
-    let opts = PipelineOptions {
-        source_lang: book.source_lang.clone(),
-        target_lang: target_lang.clone(),
-        glossary: Vec::new(),
-        chunk: ChunkConfig::default(),
-    };
-    let record = translate_one(&book, &paragraph, translator.as_ref(), &opts)
-        .map_err(|e| e.to_string())?;
-    store.put(record.clone());
-    store.save(&state.data_dir).map_err(|e| e.to_string())?;
-    let _ = app.emit(
-        "translation:paragraph",
-        &ParagraphEvent { book_id: book.id.clone(), record: record.clone() },
-    );
-    Ok(record)
+        let opts = PipelineOptions {
+            source_lang: book.source_lang.clone(),
+            target_lang: target_lang.clone(),
+            glossary: Vec::new(),
+            chunk: ChunkConfig::default(),
+        };
+        let record = translate_one(&book, &paragraph, translator.as_ref(), &opts)
+            .map_err(|e| e.to_string())?;
+        store.put(record.clone());
+        store.save(&data_dir).map_err(|e| e.to_string())?;
+        let _ = app.emit(
+            "translation:paragraph",
+            &ParagraphEvent { book_id: book.id.clone(), record: record.clone() },
+        );
+        Ok(record)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Builds the bilingual EPUB (original paragraph followed by translated
@@ -721,15 +776,23 @@ fn decode_capture_image(data_base64: &str) -> Result<Vec<u8>, String> {
 /// Starts a progressive capture session for a physical book. Pages are added
 /// one photo at a time with `capture_page` and become chapters of this book.
 #[tauri::command]
-fn capture_start(state: State<'_, AppState>, source_lang: Option<String>) -> Result<Book, String> {
-    let source_lang = source_lang.unwrap_or_else(|| {
-        state
-            .settings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .source_lang
-            .clone()
-    });
+fn capture_start(
+    state: State<'_, AppState>,
+    source_lang: Option<String>,
+    target_lang: Option<String>,
+) -> Result<Book, String> {
+    let (default_source, default_target) = {
+        let settings = state.settings.lock().unwrap_or_else(|p| p.into_inner());
+        (settings.source_lang.clone(), settings.target_lang.clone())
+    };
+    let source_lang = source_lang.unwrap_or(default_source);
+    let target_lang = target_lang
+        .filter(|lang| matches!(lang.as_str(), "fr" | "en") && *lang != source_lang)
+        .or_else(|| {
+            (default_target != source_lang && matches!(default_target.as_str(), "fr" | "en"))
+                .then_some(default_target)
+        })
+        .unwrap_or_else(|| opposite_lang(&source_lang));
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -741,6 +804,7 @@ fn capture_start(state: State<'_, AppState>, source_lang: Option<String>) -> Res
         author: None,
         source_format: model::SourceFormat::Image,
         source_lang,
+        target_lang: Some(target_lang),
         created_at: model::now_secs(),
         chapters: Vec::new(),
         cover_data_url: None,
@@ -806,7 +870,7 @@ fn capture_details(
 }
 
 /// Recognises one photographed page and appends it as the next chapter
-/// ("Page N"). `ocr_text` is text recognised on the device (Tesseract); when
+/// ("Page N"). `ocr_text` is text recognised on the device (PP-OCRv5 or GLM); when
 /// it is absent the built-in fallback engine reads the image. Existing
 /// paragraph ids stay stable because ids are assigned in reading order, so
 /// translations already made remain valid.
@@ -818,17 +882,19 @@ fn capture_page(
     ocr_text: Option<String>,
 ) -> Result<Book, String> {
     let bytes = decode_capture_image(&data_base64)?;
+    let mut book = load_book(&state.data_dir, &book_id).map_err(|e| e.to_string())?;
     let paragraphs = match ocr_text {
         Some(text) => ingest::image::paragraphs_from_ocr(&text),
-        None => ingest::image::recognize_paragraphs(&bytes).map_err(|e| e.to_string())?,
+        None => ingest::image::recognize_paragraphs(&bytes, &book.source_lang).map_err(|e| e.to_string())?,
     };
     if paragraphs.is_empty() {
         return Err("no text was recognised in the image".into());
     }
-    let mut book = load_book(&state.data_dir, &book_id).map_err(|e| e.to_string())?;
+    let thumbnail = ocr::thumbnail_data_url(&bytes);
     book.chapters.push(model::Chapter {
         id: String::new(),
         title: Some(format!("Page {}", book.chapters.len() + 1)),
+        thumbnail_data_url: thumbnail,
         paragraphs: paragraphs
             .into_iter()
             .map(|text| model::Paragraph { id: String::new(), text, heading: false })
@@ -990,6 +1056,7 @@ mod export_tests {
         let mut chapters = vec![Chapter {
             id: String::new(),
             title: Some("Chapter One".into()),
+            thumbnail_data_url: None,
             paragraphs: vec![
                 Paragraph { id: String::new(), text: "Chapter One".into(), heading: true },
                 Paragraph { id: String::new(), text: "It was a bright cold day in April.".into(), heading: false },
@@ -1074,12 +1141,14 @@ pub fn run() {
             cancel_model_download,
             delete_model,
             get_ocr_status,
+            get_ocr_engines,
             download_ocr_model,
             delete_ocr_model,
             ocr_page,
             ocr_cover,
             ocr_page_glm,
             ocr_cover_glm,
+            set_book_languages,
             capture_start,
             capture_cover,
             capture_details,
@@ -1103,6 +1172,30 @@ mod page_removal_tests {
     use crate::store::{TranslationRecord, TranslationStatus};
 
     #[test]
+    fn per_book_target_language_overrides_the_global_default() {
+        let mut chapters = vec![Chapter {
+            id: String::new(),
+            title: None,
+            thumbnail_data_url: None,
+            paragraphs: vec![Paragraph { id: String::new(), text: "Hello.".into(), heading: false }],
+        }];
+        Book::assign_ids(&mut chapters);
+        let mut book = build_book("English book", None, SourceFormat::Text, "en", chapters, b"en");
+        // No explicit choice: the global target (en) would be the same language,
+        // so it flips to French.
+        assert_eq!(effective_target_for(&book, None, "en"), "fr");
+        // Explicit per-book choice wins over a different global default.
+        book.target_lang = Some("fr".into());
+        assert_eq!(effective_target_for(&book, None, "en"), "fr");
+        // A source change that would collide with the book target flips safely.
+        book.source_lang = "fr".into();
+        assert_eq!(effective_target_for(&book, None, "en"), "en");
+        // Caller request wins over the stored per-book choice.
+        book.source_lang = "en".into();
+        assert_eq!(effective_target_for(&book, Some("fr"), "en"), "fr");
+    }
+
+    #[test]
     fn remapping_translations_moves_later_pages_and_drops_the_removed_page() {
         let dir = std::env::temp_dir().join(format!(
             "brt-remove-page-{}-{}",
@@ -1114,6 +1207,7 @@ mod page_removal_tests {
             .map(|index| Chapter {
                 id: String::new(),
                 title: Some(format!("Page {}", index + 1)),
+                thumbnail_data_url: None,
                 paragraphs: vec![Paragraph {
                     id: String::new(),
                     text: format!("Texte de la page {}", index + 1),

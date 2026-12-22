@@ -8,18 +8,21 @@ import {
   capturePage,
   captureRemovePage,
   captureStart,
-  getOcrStatus,
+  getOcrEngines,
   ocrCover,
   ocrCoverGlm,
   ocrPage,
   ocrPageGlm,
+  setBookLanguages,
 } from "../api";
-import type { Book, Chapter } from "../types";
+import type { Book, Chapter, OcrEngineInfo } from "../types";
 import { fullTitle } from "../types";
+import { getPageOcrEngine, setPageOcrEngine, type PageOcrEngine } from "../ocrPreference";
 
 const props = defineProps<{
   open: boolean;
   sourceLang: string;
+  targetLang?: string;
   initialBook: Book | null;
 }>();
 
@@ -55,8 +58,12 @@ const subtitleDraft = ref("");
 const detailsTouched = ref(false);
 
 const coverReading = ref(false);
+const pairSource = ref<"fr" | "en">("fr");
+const pairTarget = ref<"fr" | "en">("en");
 const coverPreview = ref<string | null>(null);
-const glmReady = ref(false);
+const ocrEngines = ref<OcrEngineInfo[]>([]);
+const pageEngines = computed(() => ocrEngines.value.filter((engine) => engine.available && engine.installed));
+const pageEngine = ref<PageOcrEngine>(getPageOcrEngine());
 const pending = ref<PendingPage[]>([]);
 const jobs: PageJob[] = [];
 let draining = false;
@@ -77,10 +84,24 @@ function clearCoverPreview() {
   }
 }
 
+function defaultTarget(source: string): "fr" | "en" {
+  const configured = props.targetLang;
+  if (configured && configured !== source && (configured === "fr" || configured === "en")) return configured;
+  return source === "fr" ? "en" : "fr";
+}
+
 function resetFromProps() {
   clearCoverPreview();
   coverReading.value = false;
   book.value = props.initialBook ? { ...props.initialBook } : null;
+  pairSource.value = (book.value?.source_lang ?? props.sourceLang) === "en" ? "en" : "fr";
+  const storedTarget = book.value?.target_lang;
+  pairTarget.value =
+    storedTarget === "fr" || storedTarget === "en"
+      ? storedTarget === pairSource.value
+        ? defaultTarget(pairSource.value)
+        : storedTarget
+      : defaultTarget(pairSource.value);
   titleDraft.value = book.value?.title === "Captured book" ? "" : (book.value?.title ?? "");
   subtitleDraft.value = book.value?.subtitle ?? "";
   detailsTouched.value = false;
@@ -91,13 +112,56 @@ function resetFromProps() {
   busy.value = "";
 }
 
+async function savePair() {
+  if (pairSource.value === pairTarget.value) {
+    pairTarget.value = pairSource.value === "fr" ? "en" : "fr";
+  }
+  const target = book.value;
+  if (!target) return;
+  try {
+    const updated = await setBookLanguages(target.id, pairSource.value, pairTarget.value);
+    book.value = updated;
+    emit("updated", updated);
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : "The languages could not be saved.";
+  }
+}
+
+function onPairSourceChange() {
+  if (pairSource.value === pairTarget.value) {
+    pairTarget.value = pairSource.value === "fr" ? "en" : "fr";
+  }
+  void savePair();
+}
+
+function swapPair() {
+  const next = pairSource.value;
+  pairSource.value = pairTarget.value;
+  pairTarget.value = next;
+  void savePair();
+}
+
 async function refreshOcrEngine() {
   try {
-    const status = await getOcrStatus();
-    glmReady.value = status.available && status.installed;
+    ocrEngines.value = await getOcrEngines();
   } catch {
-    glmReady.value = false;
+    ocrEngines.value = [];
   }
+  const installed = ocrEngines.value.filter((engine) => engine.available && engine.installed);
+  const preferred = getPageOcrEngine();
+  if (!installed.some((engine) => engine.id === pageEngine.value)) {
+    pageEngine.value =
+      installed.find((engine) => engine.id === preferred)?.id ??
+      installed.find((engine) => engine.default)?.id ??
+      installed[0]?.id ??
+      preferred;
+  }
+}
+
+function onPageEngineChange() {
+  setPageOcrEngine(pageEngine.value);
+  const engine = pageEngines.value.find((item) => item.id === pageEngine.value);
+  note.value = engine ? `Pages will be read with ${engine.name}.` : "";
 }
 
 watch(
@@ -181,7 +245,7 @@ function mimeFor(file: File): string {
 async function ensureBook(): Promise<Book> {
   if (book.value) return book.value;
   if (!startingBook) {
-    startingBook = captureStart(props.sourceLang).then((created) => {
+    startingBook = captureStart(pairSource.value, pairTarget.value).then((created) => {
       book.value = created;
       emit("updated", created);
       return created;
@@ -217,17 +281,18 @@ async function drainPages() {
       row.status = "reading";
       let text: string | null = null;
       const imageUrl = `data:${job.mime};base64,${job.base64}`;
-      if (glmReady.value) {
+      const selectedEngine = pageEngines.value.find((engine) => engine.id === pageEngine.value);
+      if (selectedEngine?.backend === "glm") {
         try {
-          text = (await ocrPageGlm(imageUrl, props.sourceLang)).text;
+          text = (await ocrPageGlm(imageUrl, pairSource.value)).text;
         } catch (err) {
-          // GLM-OCR failed (for example out of memory): fall back to Tesseract.
-          console.warn("GLM-OCR failed, falling back to Tesseract", err);
+          // GLM-OCR failed (for example out of memory): fall back to PP-OCRv5.
+          console.warn("GLM-OCR failed, falling back to PP-OCRv5", err);
         }
       }
       if (text === null) {
         try {
-          text = (await ocrPage(imageUrl, props.sourceLang)).text;
+          text = (await ocrPage(imageUrl, pairSource.value)).text;
         } catch (err) {
           // The OCR runtime could not run; let the backend's built-in engine try.
           console.warn("device OCR failed, falling back to built-in OCR", err);
@@ -301,19 +366,20 @@ async function onCoverPicked(file: File | undefined | null) {
     let title = "";
     let subtitle = "";
     const imageUrl = `data:${mime};base64,${base64}`;
-    if (glmReady.value) {
+    const coverEngine = pageEngines.value.find((engine) => engine.id === pageEngine.value);
+    if (coverEngine?.backend === "glm") {
       try {
-        const result = await ocrCoverGlm(imageUrl, props.sourceLang);
+        const result = await ocrCoverGlm(imageUrl, pairSource.value);
         if (run !== coverRun) return;
         title = result.title;
         subtitle = result.subtitle;
       } catch (err) {
-        console.warn("GLM-OCR cover read failed, falling back to Tesseract", err);
+        console.warn("GLM-OCR cover read failed, falling back to PP-OCRv5", err);
       }
     }
     if (!title && run === coverRun) {
       try {
-        const result = await ocrCover(imageUrl, props.sourceLang);
+        const result = await ocrCover(imageUrl, pairSource.value);
         title = result.title;
         subtitle = result.subtitle;
       } catch (err) {
@@ -479,6 +545,44 @@ function pageSnippet(chapter: Chapter): string {
 <template>
   <AppSheet :open="open" title="Capture a book" @close="requestClose">
     <div class="sheet-section">
+      <h3 class="section-title">Languages</h3>
+      <div class="pair-row">
+        <label class="field">
+          <span>Book language</span>
+          <select
+            v-model="pairSource"
+            :disabled="!!busy || coverReading || pendingReading"
+            @change="onPairSourceChange"
+          >
+            <option value="fr">French</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+        <button
+          class="btn btn-quiet swap-btn"
+          type="button"
+          aria-label="Swap book language and target language"
+          :disabled="!!busy || coverReading || pendingReading"
+          @click="swapPair"
+        >
+          Swap
+        </button>
+        <label class="field">
+          <span>Translate into</span>
+          <select
+            v-model="pairTarget"
+            :disabled="!!busy || coverReading || pendingReading"
+            @change="savePair"
+          >
+            <option value="fr">French</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+      </div>
+      <p class="field-help">Saved with this book only.</p>
+    </div>
+
+    <div class="sheet-section">
       <h3 class="section-title">Cover</h3>
       <div v-if="coverPreview || book?.cover_data_url" class="capture-cover">
         <img :src="coverPreview ?? book?.cover_data_url ?? undefined" alt="Captured book cover" :class="{ 'is-reading': coverReading }" />
@@ -540,63 +644,77 @@ function pageSnippet(chapter: Chapter): string {
     <div class="sheet-section">
       <h3 class="section-title">Pages</h3>
       <p class="field-help">
-        Photograph the pages one at a time, in reading order. Each photo is read on this device while
-        you keep going, and is added as the next page. You can start translating, or read along, at
-        any point while capturing.
+        Photograph the pages one at a time, in reading order. Each photo appears as a page rectangle
+        and is read on this device while you keep going. Tap a page's × to remove it, or the Add page
+        rectangle to photograph the next one. You can start translating, or read along, at any point
+        while capturing.
       </p>
       <p v-if="pageCount || pendingReading" class="meta-line">
         {{ pageCount }} {{ pageCount === 1 ? "page" : "pages" }} captured<template v-if="pendingReading">, {{ activePending.length }} being read</template>
       </p>
-      <ol v-if="pageCount || pending.length" class="capture-pages">
-        <li v-for="(chapter, index) in book?.chapters ?? []" :key="chapter.id ?? index" class="capture-page-row">
-          <span class="capture-page-number">Page {{ index + 1 }}</span>
-          <span class="capture-page-text">{{ pageSnippet(chapter) }}</span>
-          <button
-            class="btn btn-quiet btn-tiny capture-page-remove"
-            type="button"
-            :disabled="!!removingPage || busy === 'finish'"
-            :aria-label="confirmRemovePage === chapter.id ? `Confirm remove page ${index + 1}` : `Remove page ${index + 1}`"
-            @click="removePage(chapter)"
-          >
-            {{
-              removingPage === chapter.id
-                ? "Removing…"
-                : confirmRemovePage === chapter.id
-                  ? "Tap again"
-                  : "Remove"
-            }}
-          </button>
+      <label v-if="pageEngines.length > 1" class="field capture-engine">
+        <span>Page reading</span>
+        <select v-model="pageEngine" @change="onPageEngineChange">
+          <option v-for="engine in pageEngines" :key="engine.id" :value="engine.id">{{ engine.name }}</option>
+        </select>
+      </label>
+      <ul class="capture-page-grid">
+        <li v-for="(chapter, index) in book?.chapters ?? []" :key="chapter.id ?? index" class="capture-page-tile">
+          <div class="capture-page-rect">
+            <img v-if="chapter.thumbnail_data_url" :src="chapter.thumbnail_data_url" alt="" />
+            <span v-else class="capture-page-fallback" :title="pageSnippet(chapter)">
+              <span class="capture-page-fallback-number">Page {{ index + 1 }}</span>
+              <span class="capture-page-fallback-text">{{ pageSnippet(chapter) }}</span>
+            </span>
+            <button
+              class="capture-page-remove"
+              type="button"
+              :disabled="!!removingPage || busy === 'finish' || pendingReading"
+              :aria-label="confirmRemovePage === chapter.id ? `Confirm remove page ${index + 1}` : `Remove page ${index + 1}`"
+              @click="removePage(chapter)"
+            >
+              {{
+                removingPage === chapter.id
+                  ? "…"
+                  : confirmRemovePage === chapter.id
+                    ? "Remove?"
+                    : "×"
+              }}
+            </button>
+          </div>
+          <span class="capture-page-caption">Page {{ index + 1 }}</span>
         </li>
         <li
           v-for="(row, index) in pending"
           :key="'pending-' + row.key"
-          class="capture-page-row is-pending"
+          class="capture-page-tile"
           :class="{ 'is-error': row.status === 'error' }"
-          :aria-busy="row.status !== 'error' || undefined"
         >
-          <template v-if="row.status === 'error'">
-            <span class="capture-page-number">Page {{ pageCount + index + 1 }}</span>
-            <span class="capture-page-text capture-page-error">
-              {{ row.error }}
-              <button class="btn btn-quiet btn-tiny" type="button" @click="dismissPending(row.key)">Remove</button>
-            </span>
-          </template>
-          <template v-else>
-            <span class="capture-page-placeholder soft-rect" aria-hidden="true"></span>
-            <span class="sr-only">Reading page {{ pageCount + index + 1 }}…</span>
-          </template>
+          <div class="capture-page-rect is-pending" :aria-busy="row.status !== 'error' || undefined">
+            <template v-if="row.status === 'error'">
+              <span class="capture-page-error">{{ row.error }}</span>
+              <button class="capture-page-remove" type="button" aria-label="Remove failed page" @click="dismissPending(row.key)">
+                ×
+              </button>
+            </template>
+            <template v-else>
+              <span class="capture-page-placeholder soft-rect" aria-hidden="true"></span>
+              <span class="sr-only">Reading page {{ pageCount + index + 1 }}…</span>
+            </template>
+          </div>
+          <span class="capture-page-caption">Page {{ pageCount + index + 1 }}</span>
         </li>
-      </ol>
+        <li class="capture-page-tile">
+          <button class="capture-page-add" type="button" :disabled="pageLocked" aria-label="Add page" @click="pickPage">
+            <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+            <span>Add page</span>
+          </button>
+          <span class="capture-page-caption">Next page</span>
+        </li>
+      </ul>
       <div class="capture-actions">
-        <button
-          class="btn"
-          :class="{ 'btn-primary': hasCover }"
-          type="button"
-          :disabled="pageLocked"
-          @click="pickPage"
-        >
-          {{ pageCount || pending.length ? "Photograph the next page" : "Photograph the first page" }}
-        </button>
         <button class="btn btn-quiet" type="button" :disabled="pageLocked" @click="pickPageFile">Choose an image</button>
       </div>
       <input ref="pageInput" class="sr-only" type="file" accept="image/*" capture="environment" @change="onPageChange" />

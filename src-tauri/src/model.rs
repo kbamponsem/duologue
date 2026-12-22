@@ -43,6 +43,9 @@ pub struct Chapter {
     pub id: String,
     #[serde(default)]
     pub title: Option<String>,
+    /// Small JPEG thumbnail of a captured page photo (data URL).
+    #[serde(default)]
+    pub thumbnail_data_url: Option<String>,
     pub paragraphs: Vec<Paragraph>,
 }
 
@@ -58,6 +61,9 @@ pub struct Book {
     pub source_format: SourceFormat,
     #[serde(default = "default_source_lang")]
     pub source_lang: String,
+    /// Translation pair chosen for this book (per file, not global).
+    #[serde(default)]
+    pub target_lang: Option<String>,
     pub created_at: u64,
     pub chapters: Vec<Chapter>,
     /// Data URL of the EPUB cover image, when the source provides one.
@@ -139,6 +145,7 @@ pub fn build_book(
         author,
         source_format,
         source_lang: source_lang.to_string(),
+        target_lang: None,
         created_at: now_secs(),
         chapters,
         cover_data_url: None,
@@ -177,6 +184,7 @@ mod tests {
             Chapter {
                 id: String::new(),
                 title: Some("One".into()),
+                thumbnail_data_url: None,
                 paragraphs: vec![
                     Paragraph { id: String::new(), text: "A".into(), heading: false },
                     Paragraph { id: String::new(), text: "B".into(), heading: false },
@@ -185,6 +193,7 @@ mod tests {
             Chapter {
                 id: String::new(),
                 title: None,
+                thumbnail_data_url: None,
                 paragraphs: vec![Paragraph { id: String::new(), text: "C".into(), heading: false }],
             },
         ];

@@ -59,7 +59,7 @@ fn detect_format(file_name: &str, bytes: &[u8]) -> Option<SourceFormat> {
 ///
 /// * EPUB  -> spine documents become chapters, block elements become paragraphs
 /// * PDF   -> one chapter per page (text layer only)
-/// * Image -> OCR (desktop: `tesseract`; mobile: native adapter), one chapter per page
+/// * Image -> OCR (PP-OCRv5 in `ocr::ppocr`), one chapter per page
 /// * Text  -> `#` headings become chapters, blank lines split paragraphs
 pub fn ingest_bytes(
     file_name: &str,
@@ -104,7 +104,7 @@ pub fn ingest_bytes(
 }
 
 /// Builds an image book from text that was already recognised on the device
-/// (the frontend runs Tesseract with the French model). `text` is split into
+/// (the frontend runs OCR with the book language model). `text` is split into
 /// paragraphs the same way the built-in engine's output is.
 pub fn ingest_ocr_text(
     file_name: &str,
@@ -119,6 +119,7 @@ pub fn ingest_ocr_text(
     let chapter = Chapter {
         id: String::new(),
         title: Some("Page 1".into()),
+        thumbnail_data_url: None,
         paragraphs: paragraphs
             .into_iter()
             .map(|text| Paragraph { id: String::new(), text, heading: false })
@@ -159,6 +160,7 @@ pub fn parse_text(text: &str) -> Vec<Chapter> {
                 chapters.push(Chapter {
                     id: String::new(),
                     title: current_title.take(),
+                    thumbnail_data_url: None,
                     paragraphs: std::mem::take(&mut paragraphs),
                 });
             }
@@ -183,6 +185,7 @@ pub fn parse_text(text: &str) -> Vec<Chapter> {
         chapters.push(Chapter {
             id: String::new(),
             title: current_title,
+            thumbnail_data_url: None,
             paragraphs,
         });
     }

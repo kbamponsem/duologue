@@ -263,8 +263,8 @@ slightly warmer tone and no border.
 **Reading mode (Google Play Books model):** the Reading destination is immersive. The shell bars
 give way to the reader's own bars, which sit over the paper with a translucent theme background
 and hide when the reader taps the middle of the page or scrolls down. The top bar holds the back
-button (return to Library), the book title and chapter name, the view control and the translation
-status button. The bottom bar holds Contents, a chapter scrubber with "Page X of Y" and percent or
+button (return to Library), the book title and chapter name, a "Pages" link for captured books
+(opens the captured-pages sheet), the view control and the translation status button. The bottom bar holds Contents, a chapter scrubber with "Page X of Y" and percent or
 chapter count, and the Aa button (reading settings). Desktop shows edge chevrons; phones turn a
 page when the left or right edge is tapped. It does not hold actions for translating.
 

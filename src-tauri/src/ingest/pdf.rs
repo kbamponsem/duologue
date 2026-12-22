@@ -26,6 +26,7 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<Vec<Chapter>, PdfError> {
         chapters.push(Chapter {
             id: String::new(),
             title: Some(format!("Page {}", index + 1)),
+            thumbnail_data_url: None,
             paragraphs: paragraphs
                 .into_iter()
                 .map(|text| Paragraph {

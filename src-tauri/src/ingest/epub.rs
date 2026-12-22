@@ -262,6 +262,7 @@ pub fn parse_epub(bytes: &[u8]) -> Result<ParsedEpub, EpubError> {
         chapters.push(Chapter {
             id: String::new(),
             title: chapter_title,
+            thumbnail_data_url: None,
             paragraphs,
         });
     }

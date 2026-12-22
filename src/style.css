@@ -2171,14 +2171,14 @@ select {
   html,
   body,
   .sheet,
-  .capture-pages {
+  .capture-page-grid {
     scrollbar-width: none;
   }
 
   html::-webkit-scrollbar,
   body::-webkit-scrollbar,
   .sheet::-webkit-scrollbar,
-  .capture-pages::-webkit-scrollbar {
+  .capture-page-grid::-webkit-scrollbar {
     width: 0;
     height: 0;
     display: none;
@@ -2460,41 +2460,167 @@ select {
   margin-top: 2px;
 }
 
-.capture-page-remove {
-  flex-shrink: 0;
-  align-self: flex-start;
-  margin-left: auto;
-  color: var(--text-muted);
+.capture-engine {
+  margin-top: 10px;
+  max-width: 280px;
 }
 
-.capture-page-remove:hover:not(:disabled) {
+.capture-page-grid {
+  list-style: none;
+  margin: 12px 0 4px;
+  padding: 0 2px 2px 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  max-height: 360px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.capture-page-tile {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.capture-page-rect {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+}
+
+.capture-page-rect img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+.capture-page-fallback {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 7px;
+  overflow: hidden;
+  color: var(--paper-text);
+}
+
+.capture-page-fallback-number {
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--paper-muted);
+}
+
+.capture-page-fallback-text {
+  font-family: var(--serif);
+  font-size: 10px;
+  line-height: 1.3;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+}
+
+.capture-page-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.capture-page-remove:hover:not(:disabled),
+.capture-page-remove:focus-visible {
+  border-color: var(--danger);
   color: var(--danger);
 }
 
-.capture-page-row.is-pending {
-  align-items: flex-start;
+.capture-page-remove:disabled {
+  opacity: 0.45;
 }
 
-.capture-page-row.is-pending .capture-page-number {
-  padding-top: 1px;
+.capture-page-caption {
+  font-family: var(--sans);
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--text-muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.capture-page-rect.is-pending {
+  display: grid;
+  place-items: center;
+  background: var(--fill);
 }
 
 .capture-page-placeholder {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 34px;
+  width: 78%;
+  height: 56%;
   border-radius: 12px;
 }
 
-.capture-page-row.is-error .capture-page-text {
-  color: var(--text-muted);
-  display: block;
-  -webkit-line-clamp: unset;
-  overflow: visible;
+.capture-page-tile.is-error .capture-page-rect {
+  border-color: var(--danger);
 }
 
-.capture-page-error .btn-tiny {
-  margin-left: 6px;
+.capture-page-error {
+  display: block;
+  padding: 10px 8px;
+  font-family: var(--sans);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.capture-page-add {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px dashed var(--rule);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.capture-page-add:hover:not(:disabled),
+.capture-page-add:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+  background: var(--fill);
+}
+
+.capture-page-add:disabled {
+  opacity: 0.45;
 }
 
 /* Phone button sizing: Bowlby One is wide, so buttons use a compact size and

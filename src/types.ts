@@ -9,6 +9,8 @@ export interface Paragraph {
 export interface Chapter {
   id: string;
   title: string | null;
+  /** Small data-URL thumbnail of a captured page photo. */
+  thumbnail_data_url?: string | null;
   paragraphs: Paragraph[];
 }
 
@@ -19,6 +21,8 @@ export interface Book {
   author: string | null;
   source_format: SourceFormat;
   source_lang: string;
+  /** Translation target chosen for this book (per file). */
+  target_lang?: string | null;
   created_at: number;
   chapters: Chapter[];
   /** Data URL of the EPUB cover image, when the source provides one. */
@@ -80,6 +84,17 @@ export interface BookSummary {
   target_lang: string;
   cover_data_url?: string | null;
   capture_complete: boolean;
+}
+
+export interface OcrEngineInfo {
+  id: string;
+  name: string;
+  description: string;
+  available: boolean;
+  installed: boolean;
+  default: boolean;
+  /** "ppocr" built-in pipeline or "glm" llama.cpp multimodal OCR. */
+  backend: string;
 }
 
 export interface OcrEngineStatus {

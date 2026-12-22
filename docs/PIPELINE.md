@@ -15,7 +15,7 @@ So the pipeline works at three granularities:
 | Granularity | What it is | Why |
 |---|---|---|
 | **Paragraph** | A paragraph from the source document, with a stable id (`p-000123`) | The natural semantic unit; stored in the translation memory |
-| **Unit** | One model call. Usually one paragraph; a very long paragraph is split at sentence boundaries into parts (`part/parts`) that share the paragraph id | Keeps every prompt under `max_unit_chars` (default 1200 ≈ 300 tokens) |
+| **Unit** | One model call: a sentence block of at most 4 sentences (and under `max_unit_chars`), stored as a part (`part/parts`) of its paragraph | Keeps prompts short and focused even when a paragraph is long |
 | **Chunk** | Up to 8 consecutive units / 6000 source chars inside one chapter | Checkpoint + persistence granularity; progress can be saved and resumed here |
 
 ## 2. Chunker (`src-tauri/src/pipeline/chunker.rs`)
@@ -23,7 +23,8 @@ So the pipeline works at three granularities:
 Defaults (`ChunkConfig`):
 
 ```rust
-max_unit_chars: 1200,      // one model call
+max_unit_chars: 1200,      // one model call (character cap)
+max_sentences_per_unit: 4, // at most 4 sentences per model call
 max_chunk_chars: 6000,     // checkpoint chunk soft budget
 max_units_per_chunk: 8,
 context_chars: 400,        // tail of the previous paragraph passed as context
@@ -32,10 +33,11 @@ context_chars: 400,        // tail of the previous paragraph passed as context
 Algorithm:
 
 1. Chapters are never mixed: each chapter is chunked on its own.
-2. Each paragraph becomes one unit if it is ≤ `max_unit_chars`; otherwise it is split by `split_long_paragraph`:
+2. Each paragraph is split into **sentence blocks** by `split_paragraph_blocks`:
    - split into sentences (`split_sentences`, with abbreviation and initial handling: `Dr.`, `Mrs.`, `J. K.`),
-   - greedily pack sentences into parts under the budget,
-   - only a single sentence longer than the budget falls back to word-boundary splitting.
+   - greedily pack sentences into blocks of at most `max_sentences_per_unit` (default 4) and at most `max_unit_chars`,
+   - headings stay a single unit; only a single sentence longer than the character budget falls back to word-boundary splitting,
+   - blocks share the paragraph id and are reassembled (`join(" ")`) before storage/export.
 3. Every unit carries `context`: the last `context_chars` characters of the **previous unit/paragraph in the same chapter** (source text). It is context only — the prompt says explicitly not to translate it.
 4. Units are packed into chunks up to 8 units or 6000 chars.
 5. A paragraph split across chunks is reassembled from its parts (`join(" ")`) before anything is stored: translation memory and export only ever see complete paragraphs.
@@ -161,7 +163,7 @@ Headings stay headings (`h2`/`h3` pairs). The chapter title is not duplicated wh
 
 - **EPUB**: `META-INF/container.xml` → OPF → spine order; block elements (`p`, `h1`–`h6`, `li`, `blockquote`) become paragraphs; nested block elements are not duplicated; DTD entities are allowed so EPUB 2 files parse.
 - **PDF**: `pdf-extract`, one chapter per page, blank-line separated blocks joined with end-of-line de-hyphenation. Scanned PDFs (no text layer) return a clear error rather than an empty book.
-- **Image**: OCR is native Rust (`src-tauri/src/ocr.rs` using `tesseract-rs` with bundled French and English models); the frontend sends the image data URL to `ocr_page` / `ocr_cover` and receives structured text/lines. One image = one page, lines are grouped into paragraphs in reading order. The older pure-Rust `ocrs` engine (`ingest/image.rs`) is only a fallback when no recognised text is supplied (see `docs/MOBILE.md`).
+- **Image**: page and cover OCR are native Rust PP-OCRv5 (`src-tauri/src/ocr/ppocr.rs` using `pure-onnx-ocr` with embedded detection + Latin/French recognition models); post-processing is language-aware and generic (`ocr/postprocess.rs` uses `unicode-normalization`, `unicode-segmentation` and `hyphenation`). The frontend sends the image data URL to `ocr_page` / `ocr_cover` and receives structured text/lines. One image = one page; recognised lines are filtered to the body-text column and grouped into paragraphs in reading order (see `docs/MOBILE.md`). Translation commands are async (`tauri::async_runtime::spawn_blocking`) so reading stays responsive while the pipeline runs in the background.
 - **Physical-copy capture**: `capture_start` creates a book with a stable `cap-…` id; `capture_cover` stores the cover; `capture_details` saves the title and optional subtitle (filled from cover OCR and editable in the Capture sheet); `capture_page` appends one OCR'd photo as chapter "Page N"; `capture_finish` marks the capture complete. Finishing needs a cover **or** at least one page, and pages can be added later from Contents → Add pages. Because paragraph ids (`p-000001…`) are assigned in reading order, appending pages keeps every existing id valid, so the translation memory entries for earlier pages are reused automatically. After new pages are added, "Translate new paragraphs" runs the pipeline again and only the missing paragraphs are translated. Captured covers are embedded in the exported EPUB (`properties="cover-image"`, plus a cover page in the spine); the EPUB title is "Title: Subtitle" when a subtitle exists.
 - **Text/Markdown**: `#` headings start chapters; blank lines split paragraphs; wrapped lines are joined.
 

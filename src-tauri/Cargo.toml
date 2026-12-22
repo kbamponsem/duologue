@@ -27,7 +27,6 @@ roxmltree = "0.21"
 pdf-extract = "0.12"
 base64 = "0.22"
 unicode-normalization = "0.1"
-regex = "1"
 # `blocking` + `json` for local llama-server (plain HTTP on 127.0.0.1).
 # `rustls-no-provider` + ring adds HTTPS for downloading GGUF models from
 # Hugging Face without depending on a platform TLS stack.
@@ -38,10 +37,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = "1"
 # In-process llama.cpp for iOS / Android / desktop. Built with `--features embedded-llm`.
 llama-cpp-2 = { version = "0.1.161", optional = true }
-ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff"] }
-rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
-tesseract-rs = "0.6.1"
+pure-onnx-ocr = "0.3.2"
+hyphenation = { version = "0.8.3", features = ["embed_all"] }
+unicode-segmentation = "1"
 
 [features]
 default = []
@@ -77,5 +76,4 @@ opt-level = 2
 [profile.dev.package.png]
 opt-level = 2
 
-[profile.dev.package.tesseract-rs]
-opt-level = 2
+

@@ -437,7 +437,7 @@ onBeforeUnmount(() => {
           <p v-else-if="!ocrStatus.available" class="model-meta">
             This build does not include the built-in llama.cpp engine, so GLM-OCR cannot run here.
           </p>
-          <p v-else-if="ocrStatus.installed" class="model-selected">Installed. Used for photographed pages and covers.</p>
+          <p v-else-if="ocrStatus.installed" class="model-selected">Installed. Used for covers; choose it for pages in the capture sheet.</p>
         </div>
         <div v-if="ocrStatus.available && !ocrStatus.installed && !downloading['glm-ocr']" class="model-action">
           <button class="btn btn-quiet" type="button" :disabled="browserPreview" @click="startOcrDownload">

@@ -35,3 +35,9 @@ src-tauri/gen/android/app/src/main/jniLibs/
 src-tauri/gen/android/app/src/main/assets/
 src-tauri/gen/android/local.properties
 src-tauri/gen/android/.idea/
+
+# Release signing and shareable APKs
+src-tauri/gen/android/keystore.properties
+*.jks
+*.keystore
+duologue-*.apk

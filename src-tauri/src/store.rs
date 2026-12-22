@@ -233,6 +233,7 @@ mod tests {
         let mut chapters = vec![crate::model::Chapter {
             id: String::new(),
             title: Some("Chapitre".into()),
+            thumbnail_data_url: None,
             paragraphs: vec![Paragraph {
                 id: String::new(),
                 text: "Bonjour.".into(),
@@ -272,6 +273,7 @@ mod delete_tests {
             vec![crate::model::Chapter {
                 id: String::new(),
                 title: None,
+                thumbnail_data_url: None,
                 paragraphs: vec![crate::model::Paragraph { id: String::new(), text: "Bonjour".into(), heading: false }],
             }],
             b"hello",

@@ -1,6 +1,4 @@
 use crate::model::{normalize_ws, Chapter, Paragraph};
-use std::collections::HashMap;
-use std::sync::OnceLock;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -13,132 +11,14 @@ pub enum OcrError {
     Engine(String),
 }
 
-/// Text recognition uses the pure-Rust `ocrs` engine (RTen runtime) with the
-/// ONNX models published by the ocrs project, bundled below so it works
-/// offline on desktop, Android and iOS without spawning a process.
-static DETECTION_MODEL: &[u8] = include_bytes!("../../resources/ocr/text-detection.onnx");
-static RECOGNITION_MODEL: &[u8] = include_bytes!("../../resources/ocr/text-recognition.onnx");
-static ENGINE: OnceLock<Result<ocrs::OcrEngine, String>> = OnceLock::new();
-
-/// Compact French accent-restoration table (skeleton -> accented word), built
-/// by `scripts/build-french-lexicon.py`. The OCR model only knows an ASCII
-/// alphabet and writes "?" where an accented letter was (for example
-/// "r?veillait" for "réveillait"); this table puts the accents back.
-static FRENCH_LEXICON: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-const FRENCH_ACCENT_DATA: &str = include_str!("../../resources/ocr/french-accented.txt");
-
-fn french_lexicon() -> &'static HashMap<&'static str, &'static str> {
-    FRENCH_LEXICON.get_or_init(|| {
-        FRENCH_ACCENT_DATA
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .collect()
-    })
-}
-
-fn apply_case(original: &str, restored: &str) -> String {
-    let letters = original.chars().filter(|c| c.is_alphabetic());
-    let letter_count = letters.clone().count();
-    let all_upper = letter_count > 1 && letters.clone().all(|c| c.is_uppercase());
-    let first_upper = letters.clone().next().map(|c| c.is_uppercase()).unwrap_or(false);
-    let mut out = String::with_capacity(restored.len());
-    for (index, ch) in restored.chars().enumerate() {
-        if index == 0 && first_upper {
-            out.extend(ch.to_uppercase());
-        } else {
-            out.push(ch);
-        }
-    }
-    if all_upper {
-        out.to_uppercase()
-    } else {
-        out
-    }
-}
-
-fn restore_token(token: &str) -> String {
-    // Only words that mix letters with '?' placeholders are candidates; a
-    // standalone "?" is a question mark and must stay untouched.
-    if !token.contains('?') || !token.chars().any(|c| c.is_alphabetic()) {
-        return token.to_string();
-    }
-    let lower = token.to_lowercase();
-    match french_lexicon().get(lower.as_str()) {
-        Some(restored) => apply_case(token, restored),
-        None => token.to_string(),
-    }
-}
-
-/// Restores accented French letters that the OCR engine represented as `?`
-/// inside words ("p?le" -> "pâle"). Standalone question marks and unknown
-/// placeholders are left untouched.
-pub fn restore_french_accents(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut token = String::new();
-    for ch in text.chars() {
-        if ch.is_alphabetic() || ch == '?' {
-            token.push(ch);
-        } else {
-            if !token.is_empty() {
-                out.push_str(&restore_token(&token));
-                token.clear();
-            }
-            out.push(ch);
-        }
-    }
-    if !token.is_empty() {
-        out.push_str(&restore_token(&token));
-    }
-    out
-}
-
-/// Longest side of the image handed to the OCR model. Phone photos are much
-/// larger; downscaling keeps memory and latency reasonable without hurting
-/// legibility for body text.
-const MAX_IMAGE_SIDE: u32 = 2000;
-
-fn engine() -> Result<&'static ocrs::OcrEngine, OcrError> {
-    let result = ENGINE.get_or_init(|| {
-        let detection = rten::Model::load_static_slice(DETECTION_MODEL).map_err(|e| e.to_string())?;
-        let recognition = rten::Model::load_static_slice(RECOGNITION_MODEL).map_err(|e| e.to_string())?;
-        let params = ocrs::OcrEngineParams {
-            detection_model: Some(detection),
-            recognition_model: Some(recognition),
-            ..Default::default()
-        };
-        ocrs::OcrEngine::new(params).map_err(|e| e.to_string())
-    });
-    result.as_ref().map_err(|e| OcrError::Engine(e.clone()))
-}
-
-/// Runs text recognition on encoded image bytes (JPEG, PNG, WebP, BMP, TIFF)
-/// and returns paragraphs.
-pub fn recognize_paragraphs(image_bytes: &[u8]) -> Result<Vec<String>, OcrError> {
-    let mut decoded = image::load_from_memory(image_bytes).map_err(|e| OcrError::Image(e.to_string()))?;
-    let (width, height) = (decoded.width(), decoded.height());
-    if width == 0 || height == 0 {
+/// Recognises text on encoded image bytes (JPEG, PNG, WebP, BMP, TIFF) with
+/// PP-OCRv5 and returns paragraphs.
+pub fn recognize_paragraphs(image_bytes: &[u8], source_lang: &str) -> Result<Vec<String>, OcrError> {
+    let decoded = image::load_from_memory(image_bytes).map_err(|e| OcrError::Image(e.to_string()))?;
+    if decoded.width() == 0 || decoded.height() == 0 {
         return Err(OcrError::Image("the image has no pixels".into()));
     }
-    let longest = width.max(height);
-    if longest > MAX_IMAGE_SIDE {
-        let scale = MAX_IMAGE_SIDE as f32 / longest as f32;
-        let new_width = ((width as f32 * scale).round() as u32).max(1);
-        let new_height = ((height as f32 * scale).round() as u32).max(1);
-        decoded = decoded.resize(new_width, new_height, image::imageops::FilterType::Triangle);
-    }
-    let rgb = decoded.to_rgb8();
-    let (width, height) = (rgb.width(), rgb.height());
-    let source = ocrs::ImageSource::from_bytes(rgb.as_raw(), (width, height))
-        .map_err(|e| OcrError::Engine(e.to_string()))?;
-    let engine = engine()?;
-    let input = engine
-        .prepare_input(source)
-        .map_err(|e| OcrError::Engine(e.to_string()))?;
-    let text = engine
-        .get_text(&input)
-        .map_err(|e| OcrError::Engine(e.to_string()))?;
-    let restored = restore_french_accents(&text);
-    let paragraphs = paragraphs_from_ocr(&restored);
+    let paragraphs = crate::ocr::recognize_paragraphs(&decoded, source_lang).map_err(OcrError::Engine)?;
     if paragraphs.is_empty() {
         return Err(OcrError::Empty);
     }
@@ -229,12 +109,13 @@ pub fn paragraphs_from_ocr(text: &str) -> Vec<String> {
 pub fn ocr_image(
     _file_name: &str,
     bytes: &[u8],
-    _source_lang: &str,
+    source_lang: &str,
 ) -> Result<Vec<Chapter>, OcrError> {
-    let paragraphs = recognize_paragraphs(bytes)?;
+    let paragraphs = recognize_paragraphs(bytes, source_lang)?;
     Ok(vec![Chapter {
         id: String::new(),
         title: Some("Page 1".into()),
+        thumbnail_data_url: None,
         paragraphs: paragraphs
             .into_iter()
             .map(|text| Paragraph {
@@ -264,7 +145,7 @@ mod tests {
     fn ocr_reads_text_from_an_image() {
         // Fixture generated from a plain text page (see README "Tests").
         let bytes = include_bytes!("../../tests/fixtures/ocr-page.png");
-        let paragraphs = recognize_paragraphs(bytes).expect("ocr should read the fixture page");
+        let paragraphs = recognize_paragraphs(bytes, "fr").expect("ocr should read the fixture page");
         let joined = paragraphs.join(" ").to_lowercase();
         assert!(joined.contains("montagne"), "unexpected OCR output: {joined}");
         assert!(joined.contains("guide"), "unexpected OCR output: {joined}");
@@ -288,21 +169,4 @@ mod tests {
         assert_eq!(subtitle, None);
     }
 
-    #[test]
-    fn restores_french_accents_in_ocr_text() {
-        let restored = restore_french_accents(
-            "La montagne se r?veillait sous un ciel encore p?le. Le guide s'arr?ta devant des ch?vres qui ont per?a le pont. Ils racont?rent l'histoire.",
-        );
-        assert!(restored.contains("réveillait"), "{restored}");
-        assert!(restored.contains("pâle"), "{restored}");
-        assert!(restored.contains("arrêta"), "{restored}");
-        assert!(restored.contains("chèvres"), "{restored}");
-        assert!(restored.contains("perça"), "{restored}");
-        assert!(restored.contains("racontèrent"), "{restored}");
-        // Real question marks, capitalisation and unknown placeholders are preserved.
-        assert_eq!(restore_french_accents("Pourquoi ?"), "Pourquoi ?");
-        assert_eq!(restore_french_accents("L'?glise est ouverte."), "L'église est ouverte.");
-        assert_eq!(restore_french_accents("P?le et ?cole."), "Pâle et école.");
-        assert_eq!(restore_french_accents("Un mot x?yz reste."), "Un mot x?yz reste.");
-    }
 }

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import BrandMark from "./components/BrandMark.vue";
 import CaptureSheet from "./components/CaptureSheet.vue";
+import { getPageOcrEngine } from "./ocrPreference";
 import ChaptersSheet from "./components/ChaptersSheet.vue";
 import ImportSheet from "./components/ImportSheet.vue";
 import LibraryView from "./components/LibraryView.vue";
@@ -16,7 +17,7 @@ import {
   deleteBook,
   exportBilingualEpub,
   getBook,
-  getOcrStatus,
+  getOcrEngines,
   getRuntimeInfo,
   ocrPage,
   ocrPageGlm,
@@ -25,6 +26,7 @@ import {
   importBook,
   listLibrary,
   onEvent,
+  setBookLanguages,
   startTranslation,
   translateParagraph,
 } from "./api";
@@ -47,7 +49,7 @@ import type {
   TranslationRecord,
   TranslatorSettings,
 } from "./types";
-import { fullTitle, otherLang } from "./types";
+import { fullTitle, langName, otherLang } from "./types";
 
 type Dest = "library" | "read";
 
@@ -94,6 +96,8 @@ const unsubscribers: Array<() => void> = [];
 function targetFor(book: Book | null): string {
   const configured = settings.value?.target_lang ?? "en";
   if (!book) return configured;
+  const stored = book.target_lang;
+  if (stored && stored !== book.source_lang && (stored === "fr" || stored === "en")) return stored;
   return book.source_lang === configured ? otherLang(book.source_lang) : configured;
 }
 
@@ -354,9 +358,11 @@ function closeImport() {
   importStatus.value = "";
 }
 
-async function onImportConfirm(startTranslating: boolean) {
+async function onImportConfirm(startTranslating: boolean, sourceLang = "fr", targetLang = "en") {
   const pending = pendingImport.value;
   if (!pending || !settings.value || importBusy.value) return;
+  const chosenSource = sourceLang === "en" ? "en" : "fr";
+  const chosenTarget = targetLang === chosenSource ? otherLang(chosenSource) : targetLang === "fr" ? "fr" : "en";
   importBusy.value = true;
   importError.value = "";
   importStatus.value = "";
@@ -370,22 +376,28 @@ async function onImportConfirm(startTranslating: boolean) {
       const imageUrl = `data:${mime};base64,${pending.base64}`;
       let useGlm = false;
       try {
-        const ocr = await getOcrStatus();
-        useGlm = ocr.available && ocr.installed;
+        const engines = await getOcrEngines();
+        const installed = engines.filter((engine) => engine.available && engine.installed);
+        const preferred = getPageOcrEngine();
+        const selected =
+          installed.find((engine) => engine.id === preferred) ??
+          installed.find((engine) => engine.default) ??
+          installed[0];
+        useGlm = selected?.backend === "glm";
       } catch {
         useGlm = false;
       }
       if (useGlm) {
         try {
-          ocrText = (await ocrPageGlm(imageUrl, settings.value.source_lang)).text;
+          ocrText = (await ocrPageGlm(imageUrl, chosenSource)).text;
         } catch (err) {
-          console.warn("GLM-OCR failed, falling back to Tesseract", err);
+          console.warn("GLM-OCR failed, falling back to PP-OCRv5", err);
           ocrText = null;
         }
       }
       if (ocrText === null) {
         try {
-          ocrText = (await ocrPage(imageUrl, settings.value.source_lang)).text;
+          ocrText = (await ocrPage(imageUrl, chosenSource)).text;
         } catch (err) {
           // OCR runtime unavailable: let the backend's built-in engine try.
           console.warn("device OCR failed, falling back to built-in OCR", err);
@@ -397,7 +409,8 @@ async function onImportConfirm(startTranslating: boolean) {
       }
     }
     importStatus.value = isImage ? "Adding the book to your library…" : "";
-    const book = await importBook(pending.fileName, pending.base64, settings.value.source_lang, { ocrText });
+    let book = await importBook(pending.fileName, pending.base64, chosenSource, { ocrText });
+    book = await setBookLanguages(book.id, chosenSource, chosenTarget);
     importOpen.value = false;
     pendingImport.value = null;
     await refreshLibrary();
@@ -668,6 +681,15 @@ async function onExport() {
   }
 }
 
+async function onBookLanguagesSaved(book: Book) {
+  if (selectedBook.value?.id === book.id) {
+    selectedBook.value = book;
+    await loadTranslations(book.id, targetFor(book));
+  }
+  await refreshLibrary();
+  showToast(`Book languages: ${langName(book.source_lang)} to ${langName(targetFor(book))}.`);
+}
+
 async function onSettingsSaved(saved: TranslatorSettings) {
   settings.value = saved;
   await refreshLibrary();
@@ -877,6 +899,7 @@ onBeforeUnmount(() => {
     <CaptureSheet
       :open="captureOpen"
       :source-lang="settings?.source_lang ?? 'fr'"
+      :target-lang="settings?.target_lang ?? 'en'"
       :initial-book="captureBook"
       @close="captureOpen = false"
       @updated="onCaptureUpdated"
@@ -926,8 +949,10 @@ onBeforeUnmount(() => {
       :section="setupSection"
       :settings="settings"
       :runtime="runtime"
+      :book="selectedBook"
       @close="closeSetup"
       @saved="onSettingsSaved"
+      @book-saved="onBookLanguagesSaved"
       @notify="onNotify"
     />
 

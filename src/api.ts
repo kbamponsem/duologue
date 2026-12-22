@@ -8,6 +8,7 @@ import type {
   CatalogResponse,
   ErrorEvent,
   ModelProgress,
+  OcrEngineInfo,
   OcrEngineStatus,
   ParagraphEvent,
   PipelineSummary,
@@ -136,6 +137,11 @@ export async function getOcrStatus(): Promise<OcrEngineStatus> {
   return invoke<OcrEngineStatus>("get_ocr_status");
 }
 
+export async function getOcrEngines(): Promise<OcrEngineInfo[]> {
+  if (browserPreview) return browser.browserGetOcrEngines();
+  return invoke<OcrEngineInfo[]>("get_ocr_engines");
+}
+
 export async function downloadOcrModel(): Promise<void> {
   if (browserPreview) return browser.browserDownloadOcrModel();
   return invoke<void>("download_ocr_model");
@@ -178,13 +184,13 @@ export interface CoverOcrResult {
   roi: string;
 }
 
-/** Native Rust OCR for a page (preprocess + Tesseract PSM 3/4 + postprocess). */
+/** Native Rust OCR for a page (PP-OCRv5 + light post-processing). */
 export async function ocrPage(dataBase64: string, sourceLang: string): Promise<PageOcrResult> {
   if (browserPreview) return browser.browserOcrPage(dataBase64, sourceLang);
   return invoke<PageOcrResult>("ocr_page", { dataBase64, sourceLang });
 }
 
-/** Native Rust OCR for a cover (variants + Tesseract PSM 6/11 + scoring/title). */
+/** Native Rust OCR for a cover (PP-OCRv5 + title/subtitle extraction). */
 export async function ocrCover(dataBase64: string, sourceLang: string): Promise<CoverOcrResult> {
   if (browserPreview) return browser.browserOcrCover(dataBase64, sourceLang);
   return invoke<CoverOcrResult>("ocr_cover", { dataBase64, sourceLang });
@@ -202,9 +208,18 @@ export async function ocrCoverGlm(dataBase64: string, sourceLang: string): Promi
   return invoke<CoverOcrResult>("ocr_cover_glm", { dataBase64, sourceLang });
 }
 
-export async function captureStart(sourceLang: string): Promise<Book> {
-  if (browserPreview) return browser.browserCaptureStart(sourceLang);
-  return invoke<Book>("capture_start", { sourceLang });
+export async function setBookLanguages(
+  bookId: string,
+  sourceLang: string,
+  targetLang: string,
+): Promise<Book> {
+  if (browserPreview) return browser.browserSetBookLanguages(bookId, sourceLang, targetLang);
+  return invoke<Book>("set_book_languages", { bookId, sourceLang, targetLang });
+}
+
+export async function captureStart(sourceLang: string, targetLang: string): Promise<Book> {
+  if (browserPreview) return browser.browserCaptureStart(sourceLang, targetLang);
+  return invoke<Book>("capture_start", { sourceLang, targetLang });
 }
 
 export async function captureCover(bookId: string, dataBase64: string, mime: string): Promise<Book> {

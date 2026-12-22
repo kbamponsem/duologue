@@ -495,6 +495,15 @@ onBeforeUnmount(() => {
         <span class="reader-chapter-name">{{ chapterTitle }}</span>
       </div>
       <div class="reader-topbar-actions">
+        <button
+          v-if="book.source_format === 'image'"
+          class="text-control"
+          type="button"
+          aria-label="Captured pages"
+          @click="emit('add-pages')"
+        >
+          Pages
+        </button>
         <div class="menu-anchor">
           <button
             class="text-control"

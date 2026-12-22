@@ -2,8 +2,8 @@
 import { nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import AppSheet from "./AppSheet.vue";
 import SetupModels from "./SetupModels.vue";
-import { saveSettings } from "../api";
-import type { BackendKind, RuntimeInfo, TranslatorSettings } from "../types";
+import { saveSettings, setBookLanguages } from "../api";
+import type { BackendKind, Book, RuntimeInfo, TranslatorSettings } from "../types";
 import { langName } from "../types";
 
 export type SetupSection = "languages" | "translator" | "model" | "generation" | "about";
@@ -13,11 +13,13 @@ const props = defineProps<{
   section: SetupSection;
   settings: TranslatorSettings;
   runtime: RuntimeInfo | null;
+  book: Book | null;
 }>();
 
 const emit = defineEmits<{
   (e: "close"): void;
   (e: "saved", settings: TranslatorSettings): void;
+  (e: "book-saved", book: Book): void;
   (e: "notify", payload: { text: string; kind?: "info" | "error" }): void;
 }>();
 
@@ -28,6 +30,8 @@ const TRANSLATORS: { id: BackendKind; label: string }[] = [
 ];
 
 const local = reactive<TranslatorSettings>({ ...props.settings });
+const bookSource = ref<"fr" | "en">("fr");
+const bookTarget = ref<"fr" | "en">("en");
 const savedFlash = ref(false);
 const saveError = ref("");
 let savedTimer: number | undefined;
@@ -39,6 +43,56 @@ watch(
   },
   { deep: true },
 );
+
+watch(
+  () => [props.book?.id, props.book?.source_lang, props.book?.target_lang],
+  () => {
+    const book = props.book;
+    if (!book) return;
+    bookSource.value = book.source_lang === "en" ? "en" : "fr";
+    const stored = book.target_lang;
+    const fallback: "fr" | "en" = bookSource.value === "fr" ? "en" : "fr";
+    bookTarget.value =
+      stored === "fr" || stored === "en"
+        ? stored === bookSource.value
+          ? fallback
+          : stored
+        : fallback;
+  },
+  { immediate: true },
+);
+
+function saveBookPair() {
+  const book = props.book;
+  if (!book) return;
+  if (bookSource.value === bookTarget.value) {
+    bookTarget.value = bookSource.value === "fr" ? "en" : "fr";
+  }
+  void (async () => {
+    saveError.value = "";
+    try {
+      const saved = await setBookLanguages(book.id, bookSource.value, bookTarget.value);
+      emit("book-saved", saved);
+      flashSaved();
+    } catch (err) {
+      saveError.value = err instanceof Error ? err.message : "The book languages could not be saved.";
+    }
+  })();
+}
+
+function onBookSourceChange() {
+  if (bookSource.value === bookTarget.value) {
+    bookTarget.value = bookSource.value === "fr" ? "en" : "fr";
+  }
+  saveBookPair();
+}
+
+function swapBookLanguages() {
+  const next = bookSource.value;
+  bookSource.value = bookTarget.value;
+  bookTarget.value = next;
+  saveBookPair();
+}
 
 watch(
   [() => props.open, () => props.section],
@@ -144,27 +198,53 @@ onBeforeUnmount(() => {
   <AppSheet :open="open" title="Setup" @close="emit('close')">
     <div id="setup-languages" class="sheet-section">
       <h3 class="section-title">Languages</h3>
-      <div class="pair-row">
-        <label class="field">
-          <span>Book language</span>
-          <select v-model="local.source_lang" @change="onSourceChange">
-            <option value="fr">French</option>
-            <option value="en">English</option>
-          </select>
-        </label>
-        <button class="btn btn-quiet swap-btn" type="button" aria-label="Swap book language and target language" @click="swapLanguages">
-          Swap
-        </button>
-        <label class="field">
-          <span>Translate into</span>
-          <select :value="local.source_lang === 'fr' ? 'en' : 'fr'" aria-readonly="true" @change="() => undefined">
-            <option :value="local.source_lang === 'fr' ? 'en' : 'fr'">
-              {{ langName(local.source_lang === "fr" ? "en" : "fr") }}
-            </option>
-          </select>
-        </label>
-      </div>
-      <p class="field-help">Books are not translated into their own language.</p>
+      <template v-if="book">
+        <p class="sheet-lead">{{ book.title }}</p>
+        <div class="pair-row">
+          <label class="field">
+            <span>Book language</span>
+            <select v-model="bookSource" @change="onBookSourceChange">
+              <option value="fr">French</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+          <button class="btn btn-quiet swap-btn" type="button" aria-label="Swap book language and target language" @click="swapBookLanguages">
+            Swap
+          </button>
+          <label class="field">
+            <span>Translate into</span>
+            <select v-model="bookTarget" @change="saveBookPair">
+              <option value="fr">French</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+        </div>
+        <p class="field-help">These languages are saved with this book only. Stop a running translation before changing them.</p>
+      </template>
+      <template v-else>
+        <div class="pair-row">
+          <label class="field">
+            <span>Book language</span>
+            <select v-model="local.source_lang" @change="onSourceChange">
+              <option value="fr">French</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+          <button class="btn btn-quiet swap-btn" type="button" aria-label="Swap book language and target language" @click="swapLanguages">
+            Swap
+          </button>
+          <label class="field">
+            <span>Translate into</span>
+            <select :value="local.source_lang === 'fr' ? 'en' : 'fr'" aria-readonly="true" @change="() => undefined">
+              <option :value="local.source_lang === 'fr' ? 'en' : 'fr'">
+                {{ langName(local.source_lang === "fr" ? "en" : "fr") }}
+              </option>
+            </select>
+          </label>
+        </div>
+        <p class="field-help">Default languages for new books. Each book keeps its own pair, which you can change after adding it.</p>
+      </template>
+      <p v-if="saveError" class="notice is-error" role="alert">{{ saveError }}</p>
     </div>
 
     <div id="setup-translator" class="sheet-section">

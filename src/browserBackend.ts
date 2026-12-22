@@ -650,7 +650,24 @@ const MOCK_CAPTURE_PAGES: string[][] = [
   ],
 ];
 
-export async function browserCaptureStart(sourceLang: string): Promise<Book> {
+export async function browserSetBookLanguages(
+  bookId: string,
+  sourceLang: string,
+  targetLang: string,
+): Promise<Book> {
+  if (!["fr", "en"].includes(sourceLang) || !["fr", "en"].includes(targetLang)) {
+    throw new Error("Unsupported language. Choose French or English.");
+  }
+  if (sourceLang === targetLang) {
+    throw new Error("Books are not translated into their own language.");
+  }
+  const book = await browserGetBook(bookId);
+  book.source_lang = sourceLang;
+  book.target_lang = targetLang;
+  return { ...book, chapters: book.chapters.map((c) => ({ ...c, paragraphs: [...c.paragraphs] })) };
+}
+
+export async function browserCaptureStart(sourceLang: string, targetLang = "en"): Promise<Book> {
   await seedBooks();
   const book: Book = {
     id: await hashText(`capture:${Date.now()}:${Math.random()}`),
@@ -658,6 +675,7 @@ export async function browserCaptureStart(sourceLang: string): Promise<Book> {
     author: null,
     source_format: "image",
     source_lang: sourceLang,
+    target_lang: sourceLang === targetLang ? (sourceLang === "fr" ? "en" : "fr") : targetLang,
     created_at: nowSecs(),
     chapters: [],
     cover_data_url: null,
@@ -776,6 +794,30 @@ export async function browserCaptureFinish(bookId: string): Promise<Book> {
 }
 
 // ---------- GLM-OCR (native only) ----------
+
+export async function browserGetOcrEngines(): Promise<import("./types").OcrEngineInfo[]> {
+  const glm = await browserGetOcrStatus();
+  return [
+    {
+      id: "ppocr",
+      name: "PP-OCRv5",
+      description: "Built-in PaddleOCR PP-OCRv5 mobile detection + Latin/French recognition on this device.",
+      available: true,
+      installed: true,
+      default: true,
+      backend: "ppocr",
+    },
+    {
+      id: glm.id,
+      name: glm.name,
+      description: glm.description,
+      available: glm.available,
+      installed: glm.installed,
+      default: false,
+      backend: "glm",
+    },
+  ];
+}
 
 export async function browserGetOcrStatus(): Promise<import("./types").OcrEngineStatus> {
   return {

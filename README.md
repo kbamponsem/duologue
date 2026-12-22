@@ -8,7 +8,7 @@ For a physical copy there is a progressive capture flow: photograph the cover fi
 
 ```
 EPUB / PDF / TXT / image
-        │  ingest (EPUB spine, PDF text layer, OCR via Tesseract, Markdown)
+        │  ingest (EPUB spine, PDF text layer, OCR via PP-OCRv5, Markdown)
         ▼
    Book { chapters → paragraphs with stable ids }
         │  chunker: paragraph units → sentence-boundary splits → checkpoint chunks
@@ -51,10 +51,11 @@ pnpm test:rust                 # cargo test: chunking, prompts, validation, pipe
 |---|---|
 | EPUB parsing (spine documents → chapters, headings, paragraphs) | done |
 | PDF text-layer extraction (one chapter per page, de-hyphenation) | done; scanned PDFs return a clear "no text layer" error |
-| Image → OCR (native Rust Tesseract 5 + Leptonica via tesseract-rs, plus optional GLM-OCR 0.9B through llama.cpp) | done on desktop and Android; the entire OCR pipeline lives in `src-tauri/src/ocr.rs`; GLM-OCR is downloaded from Setup → Model and remains an optional upgrade |
+| Image → OCR (PP-OCRv5 via `pure-onnx-ocr`, plus optional GLM-OCR 0.9B through llama.cpp) | done on desktop and Android; OCR lives in `src-tauri/src/ocr/` (`ppocr.rs`, `cover.rs`, `postprocess.rs`, `image_util.rs`); GLM-OCR is downloaded from Setup → Model and remains optional |
 | Physical-copy capture (cover first, then pages one at a time, read along) | done: `capture_start`, `capture_cover`, `capture_page`, `capture_finish` + Capture sheet; unfinished captures can be resumed from the Library |
 | TXT / Markdown import | done |
-| Paragraph-aware chunking for whole books | done (`docs/PIPELINE.md`) |
+| Paragraph-aware chunking for whole books | done (`docs/PIPELINE.md`): paragraphs are translated as sentence blocks of at most 4 sentences and reassembled per paragraph |
+| Per-book translation languages | done: each book stores its own source/target pair (Import, Capture, or Setup → Languages when a book is open); changing it does not affect other books |
 | Translation pipeline with cancellation, progress, ETA, resume, translation memory | done |
 | Output validation (same-language, loops, omissions, wrong language) → `needs_review` | done |
 | Bilingual EPUB 3 export | done |
@@ -67,19 +68,19 @@ pnpm test:rust                 # cargo test: chunking, prompts, validation, pipe
 
 1. In the Library choose **Capture a physical book** (also offered in the empty state).
 2. **Cover**: tap *Photograph the cover* (opens the camera on phones) or *Choose an image*. The photo becomes the book cover in the library, the Reader header preview and the exported EPUB. The title is shown with a skeleton loader while the cover is read on-device; the first text block fills **Title** and the next fills **Subtitle** (both fields stay editable).
-3. **Pages**: tap *Photograph the first page* / *Photograph the next page*, or *Choose an image*. Each photo is added to the list immediately as a "Page N" row with a soft blurred loading placeholder; OCR runs in the background in native Rust (Tesseract with bundled accent-aware French and English models) so you can keep photographing, and the row fills in with paragraphs when it is ready. A page that cannot be read shows an error and a Remove action.
-4. **Read along / translate** at any time: *Read along for now* switches to Reading (and keeps the capture open in the Library as "Continue capturing"), *Finish* waits for the pages being read and closes the capture. Finishing only needs a cover **or** at least one page — you can add pages later from **Contents → Add pages** or the Reader's empty state.
-   - **GLM-OCR (optional):** download the 1.4 GB GLM-OCR model in **Setup → Model → Page reading**. When installed, covers and pages are read with GLM-OCR through the embedded llama.cpp multimodal runtime (layout, accents and paragraphs), and Tesseract is only used if it fails.
-   - **All OCR is native Rust (`src-tauri/src/ocr.rs`):** the frontend no longer runs OCR or image processing. Tesseract 5 + Leptonica are compiled into the app through `tesseract-rs`; preprocessing uses `image`, post-processing uses `unicode-normalization` and `regex`.
-   - **Cover OCR:** central cover crop → five variants (original colour, inverted HSV saturation mask, redness+saturation mask, Otsu, Gaussian adaptive threshold) at up to 2100 px → Tesseract PSM 6 and PSM 11 on each variant → line cleanup, French diacritics/elision repairs and junk filtering → best-scoring reading → title/subtitle parser. The accent-aware `fra.traineddata` (tessdata_best) and `eng.traineddata` are bundled in `src-tauri/resources/ocr/tessdata/` and written to app data on first use.
-   - **Page OCR:** 2x upscale when the shorter side is under 1500 px → grayscale → 2–98% auto-contrast → light 3x3 denoise → Otsu threshold → Tesseract `fra+eng`, PSM 3 and retry PSM 4 when confidence is below 60 (keep the higher) → Unicode NFC/whitespace cleanup plus French diacritic restoration (28k-word accent lexicon) for French books.
+3. **Pages**: the Pages section is a grid of page rectangles with an **Add page** rectangle (opens the camera), **Choose an image**, and a per-page × remove button (two-tap confirm). Each photo is read in the background in native Rust while you keep photographing, and its rectangle fills in with the page thumbnail. A page that cannot be read shows an error and a Remove action.
+   - **PP-OCRv5 (built-in page OCR):** the default page reader is PaddleOCR PP-OCRv5 mobile (DB text-line detection + Latin/French SVTR recognition, ~4.6 MB + ~7.5 MB models) through the pure-Rust `pure-onnx-ocr` library (tract-onnx runtime, no C/C++ or ONNX Runtime shared library). Detection post-processing, polygon unclip, perspective cropping, CTC decoding and dictionary handling come from the crate; the app only groups lines into paragraphs, filters out non-page objects outside the body-text column (for example a laptop keyboard in the photo), and runs the French post-processing.
+   - **Cover OCR:** PP-OCRv5 reads the cover lines; the largest-font lines become the title and the lines below them become the subtitle. Vertical publisher/spine logos are ignored.
+   - **GLM-OCR (optional):** download the 1.4 GB GLM-OCR model in **Setup → Model → Page reading**. When installed, it appears in the capture sheet's dynamically populated **Page reading** selector; PP-OCRv5 remains the default. Engine labels/availability come from the backend `get_ocr_engines` command.
+   - **Page post-processing:** Unicode NFC/whitespace cleanup, language-aware line-break dehyphenation via `hyphenation` (Knuth–Liang patterns embedded for ~30 languages, PDF convention fallback), and `unicode-segmentation` word boundaries. No per-language accent/grammar rewriting.
+4. Translation runs as a background job: `start_translation` and `translate_paragraph` are async Tauri commands that run `run_pipeline` / `translate_one` on the blocking pool, so the reader stays usable while paragraphs stream in via `translation:paragraph` events. Starting from the browser preview uses an awaited async loop.
 5. Translation is append-safe: paragraph ids are assigned in reading order, so pages translated earlier keep their translations when new pages are added. The Translation status sheet then offers **Translate new paragraphs** for the additions, and **Save bilingual book** exports the EPUB (cover included) for Google Play Books or any other reader.
 
-The capture lives in the library storage from the first photo, so closing the app never loses captured pages. The built-in OCR is native Rust Tesseract with bundled French and English models and French diacritic post-processing; GLM-OCR is an optional upgrade for hard covers and pages. The older `ocrs` engine is only a last-resort fallback if the native OCR call fails.
+The capture lives in the library storage from the first photo, so closing the app never loses captured pages. The built-in OCR for pages and covers is PP-OCRv5 running in pure Rust; GLM-OCR is an optional engine.
 
 ## Reading and library
 
-- **Reader:** the Reading screen is immersive and modelled on Google Play Books: its own top bar (back to Library, title and chapter, view switch, translation status), a bottom bar with a chapter scrubber, "Page X of Y" and percent read, Contents and Aa buttons. Edge chevrons on desktop (and left/right edge taps on phones) turn a screen at a time; tapping the middle toggles the bars; scroll down hides the bars. Aa opens reading settings with theme circles, a text-size slider, line spacing, typeface and justification.
+- **Reader:** the Reading screen is immersive and modelled on Google Play Books: its own top bar (back to Library, title and chapter, a **Pages** link for captured books that opens the page-rectangle sheet, view switch, translation status), a bottom bar with a chapter scrubber, "Page X of Y" and percent read, Contents and Aa buttons. Edge chevrons on desktop (and left/right edge taps on phones) turn a screen at a time; tapping the middle toggles the bars; scroll down hides the bars. Aa opens reading settings with theme circles, a text-size slider, line spacing, typeface and justification.
 - **Contents & status:** Contents lists chapters with translation state and an "Add pages" action for captured books. Translation status offers Pause, Stop, Try again, Start/Restart translation, and Save bilingual book. "Restart translation" throws away saved translations for the book and starts again from the first paragraph with the current model and prompt, also while a job is running.
 - **Library options:** every book row has a three-dot options button with "Remove from library" (two-step confirm). Removing deletes the book and its translation memory; a book that is actively translating must be stopped first.
 
@@ -199,10 +200,7 @@ Deep links: `#library`, `#read/<bookId>`, `#setup/<section>`.
 design.md                  UI design contract v2 (tokens, themes, shell, copy rules) — enforced by pnpm check:design
 brand/                     logo family (SVG), brand sheet, brand guide (brand/README.md)
 scripts/build-brand.py     generates the brand SVG family from one geometry + outlined wordmark
-scripts/build-french-lexicon.py  builds the legacy ocrs French accent-restoration table
-scripts/cover_ocr.py       reference cover OCR pipeline (OpenCV + NumPy + Tesseract, debug mode)
-scripts/test_cover_ocr.py  batch runner for the reference cover pipeline
-src-tauri/resources/ocr/tessdata/ bundled fra (tessdata_best) + eng Tesseract models
+src-tauri/resources/ocr/ppocr/ PP-OCRv5 mobile detector + Latin recogniser + dictionary
 src-tauri/resources/ocr/french-diacritics.tsv + french-common-unaccented.txt French accent post-processing lexicon
 scripts/check-design.mjs   design contract guard
 scripts/adb-tap.mjs        emulator helper: tap a UI node by text
@@ -226,16 +224,18 @@ src/                       Vue 3 frontend
     SetupSheet.vue         Languages, Translator, Model, Generation, About (live saving)
     SetupModels.vue        model list, download progress, Get more models sub-sheet
     CaptureSheet.vue       physical-copy capture: cover, pages with OCR, read along, finish
-src-tauri/resources/ocr/   fallback ocrs ONNX models (detection ~2.5 MB, recognition ~9.7 MB)
+src-tauri/resources/ocr/   PP-OCRv5 models (detector, recogniser, dictionary)
 src-tauri/tests/fixtures/  OCR fixture page used by the Rust test
 src-tauri/src/
   lib.rs                   Tauri commands + event emission
   model.rs                 Book / Chapter / Paragraph, ids, hashing
-  ocr.rs                   all built-in OCR: image preprocessing, tesseract-rs engine, French post-processing, cover/page pipelines
+  ocr/                     PP-OCRv5 page/cover OCR, post-processing, thumbnails
+    ppocr.rs               pure-onnx-ocr engine wrapper, line merging, column filter, paragraph grouping
+    cover.rs               cover title/subtitle extraction
+    postprocess.rs         NFC + hyphenation-based line joining
+    image_util.rs          decode/EXIF, thumbnails, GLM resize
   ocr_glm.rs               optional GLM-OCR model download + llama.cpp mtmd inference
-  ocr.rs                   all built-in OCR: image preprocessing, tesseract-rs engine, French post-processing, cover/page pipelines
-  ocr_glm.rs               optional GLM-OCR model download + llama.cpp mtmd inference
-  ingest/                  epub.rs (incl. cover), pdf.rs, image.rs (fallback ocrs OCR + paragraph/title helpers), mod.rs (format detection, text)
+  ingest/                  epub.rs (incl. cover), pdf.rs, image.rs (PP-OCRv5 image import + paragraph/title helpers), mod.rs (format detection, text)
   pipeline/                chunker.rs, prompt.rs, validate.rs, mod.rs (orchestrator)
   translate/               mod.rs (trait, settings, errors), mock.rs, server.rs, embedded.rs
   models.rs                bundled catalog, installed records, resumable downloads, delete
@@ -251,7 +251,8 @@ docs/MOBILE.md             phone LLM strategy, build steps, memory budgets, OCR 
 - **Remove from library** deletes the book folder in app data; exported EPUB files already saved to Downloads/exports are kept.
 - **GLM-OCR:** needs ~1.5 GB of RAM for the weights plus compute memory; on low-memory devices (4 GB or emulators) it is slow and may show Android's "not responding" dialog while the first cover is read. Keep the model downloaded only on devices with 6 GB or more. TeleOCR is not supported by llama.cpp yet (its GGUF conversions target other runtimes), so it is not bundled.
 
-- **OCR languages**: the native pipeline bundles French (`fra`, tessdata_best) and English (`eng`). Add other `tessdata` `.traineddata` files to `src-tauri/resources/ocr/tessdata/` and include them in `src-tauri/src/ocr.rs` (`ensure_tessdata`) to support more languages. The legacy `ocrs` fallback is ASCII-only and restores French accents from `resources/ocr/french-accented.txt`; keep it only as a safety net.
+- **OCR languages**: PP-OCRv5 currently bundles the Latin recognition model (`ppocrv5_latin_dict.txt`, ~47 Latin-script languages including French and English). Non-Latin scripts need the matching PP-OCRv5 recognition model and dictionary added under `src-tauri/resources/ocr/ppocr/` and selected by language in `ocr/ppocr.rs`.
+- **PP-OCRv5**: the built-in page/cover reader (`pure-onnx-ocr` on tract-onnx, no native ONNX Runtime). Post-processing is generic (`unicode-normalization` + `hyphenation` + `unicode-segmentation`), not tied to French.
 - **Cover ROI**: the native cover pipeline uses a central cover crop (62–78% of the frame) instead of a neural book detector; covers that fill the frame or sit off-centre may need the optional GLM-OCR model for best results.
 - **Capture editing**: pages can be appended, retaken and read, but reordering or deleting a captured page is not implemented yet; capture the pages in reading order. Pages are read in the background while the Capture sheet stays open, so wait for "Reading pages…" to finish before closing the sheet (closing is blocked while OCR is running).
 - **Model-specific prompt templates**: the pipeline uses one instruction prompt that works well across chat-tuned translators. PLaMo/TranslateGemma recommend their own fixed templates for maximum quality — add a per-model prompt profile if needed.

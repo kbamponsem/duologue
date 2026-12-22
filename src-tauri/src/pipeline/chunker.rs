@@ -8,6 +8,10 @@ pub struct ChunkConfig {
     /// Maximum characters sent to the model for one paragraph part. Longer
     /// paragraphs are split at sentence boundaries.
     pub max_unit_chars: usize,
+    /// Maximum number of sentences in one translation unit. Paragraphs are
+    /// translated as sentence blocks of at most this many sentences, keeping
+    /// each model call small and focused.
+    pub max_sentences_per_unit: usize,
     /// Soft budget per checkpoint chunk (characters of source text).
     pub max_chunk_chars: usize,
     /// Maximum number of units per checkpoint chunk.
@@ -20,6 +24,7 @@ impl Default for ChunkConfig {
     fn default() -> Self {
         Self {
             max_unit_chars: 1200,
+            max_sentences_per_unit: 4,
             max_chunk_chars: 6000,
             max_units_per_chunk: 8,
             context_chars: 400,
@@ -51,7 +56,7 @@ pub struct Chunk {
     pub units: Vec<Unit>,
 }
 
-fn tail_chars(text: &str, max_chars: usize) -> Option<String> {
+pub(crate) fn tail_chars(text: &str, max_chars: usize) -> Option<String> {
     if text.is_empty() || max_chars == 0 {
         return None;
     }
@@ -185,34 +190,40 @@ fn split_by_chars(text: &str, max_chars: usize) -> Vec<String> {
     out
 }
 
-/// Splits a paragraph into parts no longer than `max_chars`, preferring
-/// sentence boundaries and falling back to word boundaries.
-pub fn split_long_paragraph(text: &str, max_chars: usize) -> Vec<String> {
+/// Splits a paragraph into sentence blocks: at most `max_sentences` sentences
+/// and at most `max_chars` characters per block. A single sentence longer
+/// than the character budget falls back to word-boundary splitting.
+pub fn split_paragraph_blocks(text: &str, max_chars: usize, max_sentences: usize) -> Vec<String> {
     let max_chars = max_chars.max(40);
+    let max_sentences = max_sentences.max(1);
     let trimmed = text.trim();
-    if trimmed.chars().count() <= max_chars {
-        return if trimmed.is_empty() { Vec::new() } else { vec![trimmed.to_string()] };
+    if trimmed.is_empty() {
+        return Vec::new();
     }
 
     let mut parts = Vec::new();
     let mut current = String::new();
+    let mut current_sentences = 0usize;
     for sentence in split_sentences(trimmed) {
         let sentence_len = sentence.chars().count();
         if sentence_len > max_chars {
             if !current.is_empty() {
                 parts.push(std::mem::take(&mut current));
+                current_sentences = 0;
             }
             parts.extend(split_by_chars(&sentence, max_chars));
             continue;
         }
         let projected = current.chars().count() + sentence_len + usize::from(!current.is_empty());
-        if !current.is_empty() && projected > max_chars {
+        if !current.is_empty() && (projected > max_chars || current_sentences >= max_sentences) {
             parts.push(std::mem::take(&mut current));
+            current_sentences = 0;
         }
         if !current.is_empty() {
             current.push(' ');
         }
         current.push_str(&sentence);
+        current_sentences += 1;
     }
     if !current.is_empty() {
         parts.push(current);
@@ -243,7 +254,11 @@ pub fn chunk_book(book: &Book, cfg: &ChunkConfig) -> Vec<Chunk> {
         let mut previous: Option<String> = None;
 
         for paragraph in &chapter.paragraphs {
-            let parts = split_long_paragraph(&paragraph.text, max_unit);
+            let parts = if paragraph.heading {
+                vec![paragraph.text.trim().to_string()]
+            } else {
+                split_paragraph_blocks(&paragraph.text, max_unit, cfg.max_sentences_per_unit)
+            };
             let part_count = parts.len();
             for (part_index, part_text) in parts.into_iter().enumerate() {
                 let context = previous.as_deref().and_then(|t| tail_chars(t, context_chars));
@@ -313,6 +328,7 @@ mod tests {
         let mut chapters = vec![Chapter {
             id: String::new(),
             title: Some("Chapitre".into()),
+            thumbnail_data_url: None,
             paragraphs: paragraphs
                 .iter()
                 .map(|t| Paragraph { id: String::new(), text: (*t).to_string(), heading: false })
@@ -326,6 +342,7 @@ mod tests {
             author: None,
             source_format: SourceFormat::Text,
             source_lang: "en".into(),
+            target_lang: None,
             created_at: 0,
             chapters,
             cover_data_url: None,
@@ -343,25 +360,24 @@ mod tests {
     }
 
     #[test]
-    fn short_paragraph_is_one_part() {
-        let parts = split_long_paragraph("Hello world. This is short.", 1200);
-        assert_eq!(parts, vec!["Hello world. This is short."]);
+    fn paragraphs_split_into_sentence_blocks_of_at_most_four_sentences() {
+        let text = "One. Two. Three. Four. Five. Six. Seven. Eight. Nine.";
+        let parts = split_paragraph_blocks(text, 1200, 4);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0], "One. Two. Three. Four.");
+        assert_eq!(parts[1], "Five. Six. Seven. Eight.");
+        assert_eq!(parts[2], "Nine.");
+        // A short paragraph with two sentences stays one block.
+        assert_eq!(split_paragraph_blocks("Hello. World.", 1200, 4), vec!["Hello. World."]);
     }
 
     #[test]
-    fn long_paragraph_splits_on_sentence_boundaries_under_budget() {
-        let sentence = "The quick brown fox jumps over the lazy dog near the river bank. ";
-        let text = sentence.repeat(40);
-        let parts = split_long_paragraph(&text, 300);
-        assert!(parts.len() > 1);
-        for part in &parts {
-            assert!(part.chars().count() <= 300, "part too long: {}", part.chars().count());
-            assert!(part.ends_with('.'));
-        }
-        // Splitting must not lose content.
-        let original_words = text.split_whitespace().count();
-        let rebuilt_words: usize = parts.iter().map(|p| p.split_whitespace().count()).sum();
-        assert_eq!(original_words, rebuilt_words);
+    fn chunking_uses_sentence_blocks_for_long_paragraphs() {
+        let text = "First. Second. Third. Fourth. Fifth. Sixth. Seventh.";
+        let b = book_with(&[text]);
+        let chunks = chunk_book(&b, &ChunkConfig::default());
+        let units: Vec<&str> = chunks.iter().flat_map(|c| c.units.iter().map(|u| u.text.as_str())).collect();
+        assert_eq!(units, vec!["First. Second. Third. Fourth.", "Fifth. Sixth. Seventh."]);
     }
 
     #[test]
@@ -369,6 +385,7 @@ mod tests {
         let b = book_with(&["First paragraph.", "Second paragraph.", "Third paragraph."]);
         let cfg = ChunkConfig {
             max_unit_chars: 1200,
+            max_sentences_per_unit: 4,
             max_chunk_chars: 1200,
             max_units_per_chunk: 2,
             context_chars: 400,
@@ -387,11 +404,13 @@ mod tests {
             Chapter {
                 id: String::new(),
                 title: None,
+                thumbnail_data_url: None,
                 paragraphs: vec![Paragraph { id: String::new(), text: "A.".into(), heading: false }],
             },
             Chapter {
                 id: String::new(),
                 title: None,
+                thumbnail_data_url: None,
                 paragraphs: vec![Paragraph { id: String::new(), text: "B.".into(), heading: false }],
             },
         ];
@@ -403,6 +422,7 @@ mod tests {
             author: None,
             source_format: SourceFormat::Text,
             source_lang: "fr".into(),
+            target_lang: None,
             created_at: 0,
             chapters,
             cover_data_url: None,

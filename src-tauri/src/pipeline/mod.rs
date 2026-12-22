@@ -3,7 +3,7 @@ pub mod prompt;
 pub mod validate;
 
 use crate::model::{hash_text, now_secs, Book, Paragraph};
-use crate::pipeline::chunker::{chunk_book, context_before, ChunkConfig};
+use crate::pipeline::chunker::{chunk_book, context_before, split_paragraph_blocks, tail_chars, ChunkConfig};
 use crate::pipeline::validate::validate_translation;
 use crate::store::{TranslationRecord, TranslationStatus, TranslationStore};
 use crate::translate::{clean_translation, TranslateError, TranslateRequest, Translator};
@@ -170,10 +170,28 @@ pub fn translate_one(
     translator: &dyn Translator,
     opts: &PipelineOptions,
 ) -> Result<TranslationRecord, TranslateError> {
-    let context = context_before(book, &paragraph.id, opts.chunk.context_chars);
-    let request = build_request(book, paragraph, &paragraph.text, context, paragraph.heading, opts);
-    let output = translator.translate(&request)?;
-    Ok(finalize_record(book, paragraph, output.trim(), translator, opts))
+    let blocks = if paragraph.heading {
+        vec![paragraph.text.trim().to_string()]
+    } else {
+        split_paragraph_blocks(
+            &paragraph.text,
+            opts.chunk.max_unit_chars,
+            opts.chunk.max_sentences_per_unit,
+        )
+    };
+    let mut context = context_before(book, &paragraph.id, opts.chunk.context_chars);
+    let mut outputs: Vec<String> = Vec::with_capacity(blocks.len());
+    for block in &blocks {
+        let request = build_request(book, paragraph, block, context, paragraph.heading, opts);
+        let output = translator.translate(&request)?;
+        let trimmed = output.trim().to_string();
+        if !trimmed.is_empty() {
+            outputs.push(trimmed);
+        }
+        context = tail_chars(block, opts.chunk.context_chars);
+    }
+    let text = outputs.join(" ");
+    Ok(finalize_record(book, paragraph, &text, translator, opts))
 }
 
 fn make_progress(
@@ -411,6 +429,7 @@ mod tests {
         let mut chapters = vec![Chapter {
             id: String::new(),
             title: Some("Chapitre un".into()),
+            thumbnail_data_url: None,
             paragraphs: paragraphs
                 .into_iter()
                 .map(|t| Paragraph { id: String::new(), text: t.to_string(), heading: false })
@@ -424,6 +443,7 @@ mod tests {
             author: None,
             source_format: SourceFormat::Text,
             source_lang: "en".into(),
+            target_lang: None,
             created_at: 0,
             chapters,
             cover_data_url: None,
@@ -579,6 +599,7 @@ mod tests {
             glossary: vec![],
             chunk: ChunkConfig {
                 max_unit_chars: 200,
+                max_sentences_per_unit: 4,
                 max_chunk_chars: 1000,
                 max_units_per_chunk: 3,
                 context_chars: 100,
