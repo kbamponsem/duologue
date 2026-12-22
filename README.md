@@ -22,6 +22,12 @@ EPUB / PDF / TXT / image
    Bilingual EPUB 3 export
 ```
 
+## Screenshots
+
+| Library | Reader | Translation status | Capture a book |
+|---|---|---|---|
+| ![Library](screenshots/01-library.png) | ![Reader](screenshots/02-reader.png) | ![Translation status](screenshots/03-translation-status.png) | ![Capture a book](screenshots/04-capture.png) |
+
 ## Quick start
 
 ```bash
