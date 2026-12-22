@@ -103,7 +103,27 @@ Use `--features embedded-llm` without a GPU feature on Android if Vulkan proves 
 All text recognition is native Rust in `src-tauri/src/ocr.rs`; the frontend only sends image data URLs to `ocr_page` / `ocr_cover` (or the GLM variants).
 
 - **Recognition engine (`src-tauri/src/recognition/`):** one module shared by OCR and translation. `page.rs` wraps PP-OCRv5 mobile (DB detector `det.onnx` + Latin recogniser `rec.onnx` + `latin_dict.txt`) through `pure-onnx-ocr` (tract-onnx, no native runtime), merges same-baseline fragments, filters the body-text column, drops bottom page numbers, classifies centered/large-font titles with alignment and `imageproc` Otsu ink-density bold detection, and groups paragraphs. `cover.rs` extracts cover titles; `text.rs` handles NFC and language-aware dehyphenation (`hyphenation`, `unicode-segmentation`); `language.rs` wraps `lingua` for language recognition; `mod.rs` exposes the `RecognitionEngine` facade (`recognize_page`, `recognize_cover`, `detect_language`, `language_confidence`).
-- **OCR pipeline (`src-tauri/src/ocr/`):** decodes data URLs with EXIF orientation, calls the recognition engine, maps recognized blocks into the book model and provides thumbnails/GLM resizing. Title blocks carry `title: true`, alignment and bold styling; the translation pipeline skips them and the reader renders them as displayed.
+### Spread capture pipeline
+
+```
+camera photo of an open book
+  → decode + EXIF orientation
+  → crop bottom band of the left half and right half (in memory)
+  → PP-OCRv5 reads each band, looking for a printed page number
+  → both halves have a page number?
+      yes → split_x = midpoint of the two number positions (clamped to 30–70% width)
+            physically crop the original image into two JPEG images:
+              left page  [0 .. split_x]
+              right page [split_x .. width]
+            order the two crops by printed page number
+      no  → keep the original image as one page
+  → queue one pending page rectangle per crop (page number badge shown immediately)
+  → OCR each crop, then capture_page stores its printed page_number
+  → backend auto-sorts pages by printed number, renumbers "Page 1..N",
+    remaps translation memory and keeps page content in book order
+```
+
+- **OCR pipeline (`src-tauri/src/ocr/`):** decodes data URLs with EXIF orientation, calls the recognition engine, maps recognized blocks into the book model and provides thumbnails/GLM resizing. Before capture OCR, `split_capture_pages` checks the bottom band of both image halves for printed page numbers; when two are found the photo is split into two page images and ordered by those numbers. `capture_page` stores each page's printed number, backfills missing numbers from existing thumbnails, and auto-sorts pages. Drag-and-drop reorder remaps translation memory. Title blocks carry `title: true`, alignment and bold styling; the translation pipeline skips them and the reader renders them as displayed.
 - **Translation validation:** `pipeline/validate.rs` uses `recognition::engine().detect_language(...)` instead of hard-coded stopword lists.
 - **Dependencies:** `image` (decode/resize/EXIF/thumbnail), `pure-onnx-ocr` (PP-OCRv5), `lingua` (language recognition), `hyphenation`, `unicode-segmentation`, `unicode-normalization`, `imageproc` (Otsu ink coverage). No Tesseract, OpenCV, Python, ONNX Runtime, Tesseract.js, or TensorFlow.js at runtime.
 - **Translation concurrency:** `start_translation` and `translate_paragraph` are async Tauri commands that run `run_pipeline` / `translate_one` on Tauri's blocking pool, so the reader remains responsive while paragraphs arrive through events.

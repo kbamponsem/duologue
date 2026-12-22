@@ -9,6 +9,7 @@ import {
   captureRemovePage,
   captureReorderPages,
   captureStart,
+  splitCapturePages,
   getOcrEngines,
   ocrCover,
   ocrCoverGlm,
@@ -38,6 +39,7 @@ interface PendingPage {
   key: number;
   status: "queued" | "reading" | "saving" | "error";
   error?: string;
+  pageNumber?: number | null;
 }
 
 interface PageJob {
@@ -45,6 +47,7 @@ interface PageJob {
   bookId: string;
   base64: string;
   mime: string;
+  pageNumber: number | null;
 }
 
 const book = ref<Book | null>(null);
@@ -317,7 +320,7 @@ async function drainPages() {
           job.base64,
           recognized?.text ?? null,
           recognized?.blocks ?? null,
-          recognized?.page_number ?? null,
+          job.pageNumber ?? recognized?.page_number ?? null,
         );
         book.value = updated;
         emit("updated", updated);
@@ -451,7 +454,36 @@ async function onPagePicked(file: File | undefined | null) {
   const mime = mimeFor(file);
   try {
     const base64 = await readBase64(file);
-    jobs.push({ key, bookId: target.id, base64, mime });
+    const imageUrl = `data:${mime};base64,${base64}`;
+    let pages: import("../api").CapturePageImage[];
+    try {
+      pages = await splitCapturePages(imageUrl);
+      if (pages.length === 0) pages = [{ data_url: imageUrl, page_number: null }];
+    } catch (err) {
+      console.warn("Spread detection failed; treating the photo as one page", err);
+      pages = [{ data_url: imageUrl, page_number: null }];
+    }
+    pages.forEach((page, index) => {
+      const comma = page.data_url.indexOf(",");
+      const header = comma >= 0 ? page.data_url.slice(0, comma) : "";
+      const pageBase64 = comma >= 0 ? page.data_url.slice(comma + 1) : page.data_url;
+      const headerMime = /^data:([^;]+)/.exec(header)?.[1];
+      let pageKey = key;
+      if (index === 0) {
+        const row = pending.value.find((item) => item.key === key);
+        if (row) row.pageNumber = page.page_number ?? null;
+      } else {
+        pageKey = nextKey++;
+        pending.value.push({ key: pageKey, status: "queued", pageNumber: page.page_number ?? null });
+      }
+      jobs.push({
+        key: pageKey,
+        bookId: target.id,
+        base64: pageBase64,
+        mime: headerMime ?? mime,
+        pageNumber: page.page_number ?? null,
+      });
+    });
     void drainPages();
   } catch (err) {
     const row = pending.value.find((item) => item.key === key);
@@ -839,6 +871,11 @@ function pageSnippet(chapter: Chapter): string {
           @dragend="onPageDragEnd"
         >
           <div class="capture-page-rect">
+            <span
+              v-if="chapter.page_number != null"
+              class="capture-page-number"
+              :aria-label="`Printed page ${chapter.page_number}`"
+            >[{{ chapter.page_number }}]</span>
             <img v-if="chapter.thumbnail_data_url" :src="chapter.thumbnail_data_url" alt="" />
             <span v-else class="capture-page-fallback" :title="pageSnippet(chapter)">
               <span class="capture-page-fallback-number">Page {{ index + 1 }}</span>
@@ -886,6 +923,11 @@ function pageSnippet(chapter: Chapter): string {
           :class="{ 'is-error': row.status === 'error' }"
         >
           <div class="capture-page-rect is-pending" :aria-busy="row.status !== 'error' || undefined">
+            <span
+              v-if="row.pageNumber != null"
+              class="capture-page-number"
+              :aria-label="`Printed page ${row.pageNumber}`"
+            >[{{ row.pageNumber }}]</span>
             <template v-if="row.status === 'error'">
               <span class="capture-page-error">{{ row.error }}</span>
               <button class="capture-page-remove" type="button" aria-label="Remove failed page" @click="dismissPending(row.key)">

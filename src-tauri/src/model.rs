@@ -92,6 +92,10 @@ pub struct Chapter {
     /// Used to keep pages in book order when pages are removed/re-added.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_number: Option<u32>,
+    /// True once page-number detection was attempted (avoids re-OCRing a page
+    /// without a number on every later capture).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page_number_checked: bool,
     pub paragraphs: Vec<Paragraph>,
 }
 
@@ -232,6 +236,7 @@ mod tests {
                 title: Some("One".into()),
                 thumbnail_data_url: None,
                 page_number: None,
+                page_number_checked: false,
                 paragraphs: vec![
                     Paragraph { id: String::new(), text: "A".into(), heading: false,
                         ..Default::default()
@@ -246,6 +251,7 @@ mod tests {
                 title: None,
                 thumbnail_data_url: None,
                 page_number: None,
+                page_number_checked: false,
                 paragraphs: vec![Paragraph { id: String::new(), text: "C".into(), heading: false,
                     ..Default::default()
 }],

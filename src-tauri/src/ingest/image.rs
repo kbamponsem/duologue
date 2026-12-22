@@ -117,6 +117,7 @@ pub fn ocr_image(
         title: Some("Page 1".into()),
         thumbnail_data_url: None,
         page_number: None,
+        page_number_checked: false,
         paragraphs: blocks.into_iter().map(crate::ocr::paragraph_from_block).collect(),
         ..Default::default()
 }])

@@ -439,6 +439,7 @@ mod tests {
             title: Some("Chapitre un".into()),
             thumbnail_data_url: None,
             page_number: None,
+            page_number_checked: false,
             paragraphs: paragraphs
                 .into_iter()
                 .map(|t| Paragraph { id: String::new(), text: t.to_string(), heading: false,
@@ -682,6 +683,7 @@ mod tests {
                 title: Some("One".into()),
                 thumbnail_data_url: None,
                 page_number: None,
+                page_number_checked: false,
                 paragraphs: vec![Paragraph { id: String::new(), text: "First page text.".into(), ..Default::default() }],
             },
             Chapter {
@@ -689,6 +691,7 @@ mod tests {
                 title: Some("Two".into()),
                 thumbnail_data_url: None,
                 page_number: None,
+                page_number_checked: false,
                 paragraphs: vec![Paragraph { id: String::new(), text: "Second page text.".into(), ..Default::default() }],
             },
         ];

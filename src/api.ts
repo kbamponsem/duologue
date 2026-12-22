@@ -199,6 +199,11 @@ export interface PageOcrResult {
   page_number: number | null;
 }
 
+export interface CapturePageImage {
+  data_url: string;
+  page_number: number | null;
+}
+
 export interface CoverOcrResult {
   title: string;
   subtitle: string;
@@ -276,6 +281,11 @@ export async function capturePage(
 export async function captureRemovePage(bookId: string, chapterId: string): Promise<Book> {
   if (browserPreview) return browser.browserCaptureRemovePage(bookId, chapterId);
   return invoke<Book>("capture_remove_page", { bookId, chapterId });
+}
+
+export async function splitCapturePages(dataBase64: string): Promise<CapturePageImage[]> {
+  if (browserPreview) return [{ data_url: dataBase64, page_number: null }];
+  return invoke<CapturePageImage[]>("split_capture_pages", { dataBase64 });
 }
 
 export async function captureReorderPages(bookId: string, chapterIds: string[]): Promise<Book> {

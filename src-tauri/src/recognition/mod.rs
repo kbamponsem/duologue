@@ -22,7 +22,7 @@ use pure_onnx_ocr::{OcrEngine, OcrEngineBuilder};
 use std::sync::OnceLock;
 
 pub use language::LanguageRecognizer;
-pub use page::{RecognizedCover, RecognizedPage};
+pub use page::{RecognizedCover, RecognizedPage, SpreadCrop};
 
 /// Unified recognition service: text/OCR recognition, layout recognition and
 /// language recognition behind one object.
@@ -65,6 +65,10 @@ impl RecognitionEngine {
         page::detect_page_number_only(&self.ocr, image)
     }
 
+    pub fn detect_spread(&self, image: &DynamicImage) -> Result<Option<Vec<SpreadCrop>>, String> {
+        page::detect_spread(&self.ocr, image)
+    }
+
     pub fn detect_language(&self, text: &str) -> Option<&'static str> {
         self.language.detect(text)
     }
@@ -76,6 +80,11 @@ static ENGINE: OnceLock<Result<RecognitionEngine, String>> = OnceLock::new();
 pub fn engine() -> Result<&'static RecognitionEngine, String> {
     let result = ENGINE.get_or_init(RecognitionEngine::new);
     result.as_ref().map_err(Clone::clone)
+}
+
+/// Splits a two-page spread photo into two page images based on page numbers.
+pub fn detect_spread(image: &DynamicImage) -> Result<Option<Vec<SpreadCrop>>, String> {
+    engine()?.detect_spread(image)
 }
 
 /// Reads only the printed page number from the bottom of an image.
@@ -103,6 +112,7 @@ mod tests {
         let path = std::env::var("OCR_PAGE_PATH").expect("OCR_PAGE_PATH");
         let image = image::open(&path).expect("image");
         let engine = engine().expect("engine");
+        eprintln!("DETECT_NUMBER {:?}", engine.detect_page_number(&image));
         let page = engine.recognize_page(&image, "fr").expect("page");
         eprintln!("PAGE_NUMBER {:?}", page.page_number);
         for block in &page.blocks {

@@ -137,6 +137,11 @@ function closeMenu() {
   confirmRemove.value = null;
 }
 
+function onPagesClick(book: BookSummary) {
+  closeMenu();
+  emit("continue-capture", book);
+}
+
 function onRemoveClick(book: BookSummary) {
   if (confirmRemove.value !== book.id) {
     confirmRemove.value = book.id;
@@ -283,6 +288,15 @@ onBeforeUnmount(() => {
             </svg>
           </button>
           <div v-if="menuFor === book.id" class="menu book-menu" role="menu">
+            <button
+              v-if="book.source_format === 'image'"
+              class="menu-item"
+              type="button"
+              role="menuitem"
+              @click="onPagesClick(book)"
+            >
+              Pages
+            </button>
             <button class="menu-item" type="button" role="menuitem" @click="onRemoveClick(book)">
               {{ confirmRemove === book.id ? "Tap again to remove" : "Remove from library" }}
             </button>

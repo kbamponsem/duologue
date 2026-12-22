@@ -237,6 +237,7 @@ mod tests {
             title: Some("Chapitre".into()),
             thumbnail_data_url: None,
             page_number: None,
+            page_number_checked: false,
             paragraphs: vec![Paragraph {
                 id: String::new(),
                 text: "Bonjour.".into(),
@@ -279,6 +280,7 @@ mod delete_tests {
                 title: None,
                 thumbnail_data_url: None,
                 page_number: None,
+                page_number_checked: false,
                 paragraphs: vec![crate::model::Paragraph { id: String::new(), text: "Bonjour".into(), heading: false,
                     ..Default::default()
 }],

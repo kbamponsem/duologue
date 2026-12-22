@@ -124,6 +124,7 @@ pub fn ingest_ocr_blocks(
         title: Some("Page 1".into()),
         thumbnail_data_url: None,
         page_number: None,
+        page_number_checked: false,
         paragraphs,
         ..Default::default()
 };
@@ -148,6 +149,7 @@ pub fn ingest_ocr_text(
         title: Some("Page 1".into()),
         thumbnail_data_url: None,
         page_number: None,
+        page_number_checked: false,
         paragraphs: paragraphs
             .into_iter()
             .map(|text| Paragraph { id: String::new(), text, heading: false,
@@ -193,6 +195,7 @@ pub fn parse_text(text: &str) -> Vec<Chapter> {
                     title: current_title.take(),
                     thumbnail_data_url: None,
                     page_number: None,
+                    page_number_checked: false,
                     paragraphs: std::mem::take(&mut paragraphs),
                     ..Default::default()
 });
@@ -221,6 +224,7 @@ pub fn parse_text(text: &str) -> Vec<Chapter> {
             title: current_title,
             thumbnail_data_url: None,
             page_number: None,
+            page_number_checked: false,
             paragraphs,
             ..Default::default()
 });

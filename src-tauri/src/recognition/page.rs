@@ -13,6 +13,10 @@ use image::{DynamicImage, GrayImage};
 use pure_onnx_ocr::OcrEngine;
 
 pub const DET_LIMIT_SIDE: u32 = 1280;
+/// Shared vertical band where a printed folio may appear (bottom 25%).
+const PAGE_NUMBER_BAND_TOP: f32 = 0.75;
+const MIN_PAGE_NUMBER_CONFIDENCE: f64 = 60.0;
+const MAX_PAGE_NUMBER: u32 = 1500;
 pub const DET_MODEL: &[u8] = include_bytes!("../../resources/ocr/ppocr/det.onnx");
 pub const REC_MODEL: &[u8] = include_bytes!("../../resources/ocr/ppocr/rec.onnx");
 pub const LATIN_DICT: &str = include_str!("../../resources/ocr/ppocr/latin_dict.txt");
@@ -35,6 +39,11 @@ pub struct ParagraphBlock {
 pub struct RecognizedPage {
     pub blocks: Vec<ParagraphBlock>,
     pub confidence: f64,
+    pub page_number: Option<u32>,
+}
+
+pub struct SpreadCrop {
+    pub image: DynamicImage,
     pub page_number: Option<u32>,
 }
 
@@ -227,10 +236,10 @@ fn parse_page_number(text: &str) -> Option<u32> {
     let stripped = text
         .trim()
         .trim_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—' | '.' | '·' | '•' | '|' | '[' | ']' | '(' | ')'));
-    if stripped.is_empty() || stripped.chars().count() > 6 || !stripped.chars().all(|c| c.is_ascii_digit()) {
+    if stripped.is_empty() || stripped.chars().count() > 4 || !stripped.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    stripped.parse::<u32>().ok().filter(|number| *number > 0)
+    stripped.parse::<u32>().ok().filter(|number| *number > 0 && *number <= MAX_PAGE_NUMBER)
 }
 
 fn looks_like_page_number(text: &str) -> bool {
@@ -240,7 +249,7 @@ fn looks_like_page_number(text: &str) -> bool {
 fn bottom_page_number(lines: &[RecognizedLine], min_top: f32) -> Option<u32> {
     lines
         .iter()
-        .filter(|line| line.bbox[1] >= min_top)
+        .filter(|line| line.bbox[1] >= min_top && line.confidence >= MIN_PAGE_NUMBER_CONFIDENCE)
         .filter_map(|line| parse_page_number(&line.text).map(|number| (line.bbox[3], number)))
         .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
         .map(|(_, number)| number)
@@ -249,10 +258,18 @@ fn bottom_page_number(lines: &[RecognizedLine], min_top: f32) -> Option<u32> {
 /// Removes page numbers sitting in the bottom band of the page (centred or
 /// justified left/right).
 fn remove_page_numbers(lines: Vec<RecognizedLine>, image_height: f32) -> Vec<RecognizedLine> {
-    let bottom = image_height * 0.82;
+    let bottom = image_height * PAGE_NUMBER_BAND_TOP;
+    let page_line = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.bbox[1] >= bottom && looks_like_page_number(&line.text))
+        .max_by(|(_, a), (_, b)| a.bbox[3].partial_cmp(&b.bbox[3]).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(index, _)| index);
     lines
         .into_iter()
-        .filter(|line| !(line.bbox[1] >= bottom && looks_like_page_number(&line.text)))
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != page_line)
+        .map(|(_, line)| line)
         .collect()
 }
 
@@ -439,9 +456,9 @@ fn long_lines_right(lines: &[RecognizedLine]) -> Option<f32> {
 
 pub fn recognize_page(engine: &OcrEngine, image: &DynamicImage, source_lang: &str) -> Result<RecognizedPage, String> {
     let (image_width, image_height) = (image.width() as f32, image.height() as f32);
-    let lines = recognize_raw(engine, image)?;
-    let lines = filter_to_text_column(lines);
-    let page_number = bottom_page_number(&lines, image_height * 0.82);
+    let raw_lines = recognize_raw(engine, image)?;
+    let page_number = bottom_page_number(&raw_lines, image_height * PAGE_NUMBER_BAND_TOP);
+    let lines = filter_to_text_column(raw_lines);
     let lines = remove_page_numbers(lines, image_height);
     let mut lines = merge_same_baseline(lines);
     sort_reading_order(&mut lines);
@@ -457,7 +474,7 @@ pub fn detect_page_number_only(engine: &OcrEngine, image: &DynamicImage) -> Resu
     if w == 0 || h == 0 {
         return Ok(None);
     }
-    let start = (h as f32 * 0.82).floor() as u32;
+    let start = (h as f32 * PAGE_NUMBER_BAND_TOP).floor() as u32;
     let band_h = h.saturating_sub(start).max(1);
     let crop = image::imageops::crop_imm(&rgb, 0, start.min(h - 1), w, band_h).to_image();
     let longest = w.max(band_h) as f32;
@@ -473,8 +490,7 @@ pub fn detect_page_number_only(engine: &OcrEngine, image: &DynamicImage) -> Resu
         crop
     };
     let lines = recognize_raw(engine, &DynamicImage::ImageRgb8(resized))?;
-    let band_height = h.saturating_sub(start) as f32;
-    Ok(bottom_page_number(&lines, band_height * 0.15))
+    Ok(bottom_page_number(&lines, 0.0))
 }
 
 pub fn recognize_cover(engine: &OcrEngine, image: &DynamicImage, source_lang: &str) -> Result<RecognizedCover, String> {
@@ -483,6 +499,92 @@ pub fn recognize_cover(engine: &OcrEngine, image: &DynamicImage, source_lang: &s
     let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
     let confidence = weighted_confidence(&lines);
     Ok(RecognizedCover { title, subtitle, text, lines, confidence })
+}
+
+fn is_facing_page_pair(left: u32, right: u32) -> bool {
+    left >= 2 && left <= MAX_PAGE_NUMBER && left % 2 == 0 && right == left + 1
+}
+
+/// Splits a photo of an open book into two pages when the bottom band shows
+/// two printed page numbers (one on each half). Returns `None` for a normal
+/// single-page photo.
+pub fn detect_spread(engine: &OcrEngine, image: &DynamicImage) -> Result<Option<Vec<SpreadCrop>>, String> {
+    let rgb = image.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    if w < 64 || h < 64 {
+        return Ok(None);
+    }
+    let band_top = (h as f32 * PAGE_NUMBER_BAND_TOP).floor() as u32;
+    let band_h = h.saturating_sub(band_top).max(1);
+    let half = w / 2;
+    let left_band = image::imageops::crop_imm(&rgb, 0, band_top, half, band_h).to_image();
+    let right_band = image::imageops::crop_imm(&rgb, half, band_top, w - half, band_h).to_image();
+    let detect_in_band = |band: image::RgbImage, offset_x: u32| -> Result<Option<(u32, f32)>, String> {
+        let (bw, bh) = band.dimensions();
+        let longest = bw.max(bh) as f32;
+        let scale = if longest < 1280.0 {
+            (1280.0 / longest).min(3.0)
+        } else {
+            1.0
+        };
+        let (rw, rh) = if scale > 1.01 {
+            (
+                ((bw as f32 * scale).round() as u32).max(1),
+                ((bh as f32 * scale).round() as u32).max(1),
+            )
+        } else {
+            (bw, bh)
+        };
+        let resized = if scale > 1.01 {
+            image::imageops::resize(&band, rw, rh, image::imageops::FilterType::Lanczos3)
+        } else {
+            band
+        };
+        let lines = recognize_raw(engine, &DynamicImage::ImageRgb8(resized))?;
+        let found = lines
+            .iter()
+            .filter(|line| line.confidence >= MIN_PAGE_NUMBER_CONFIDENCE)
+            .filter_map(|line| {
+                parse_page_number(&line.text).map(|number| {
+                    let center_x = (line.bbox[0] + line.bbox[2]) / 2.0 / scale as f32 + offset_x as f32;
+                    (line.bbox[3], number, center_x)
+                })
+            })
+            .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(found.map(|(_, number, center_x)| (number, center_x)))
+    };
+
+    let Some((left_number, left_x)) = detect_in_band(left_band, 0)? else {
+        return Ok(None);
+    };
+    let Some((right_number, right_x)) = detect_in_band(right_band, half)? else {
+        return Ok(None);
+    };
+    // Western LTR book spreads face an even left page with the next odd page.
+    // Requiring this rejects footnotes, years, captions and OCR digit noise
+    // that happen to sit in opposite halves of a single-page photo.
+    if !is_facing_page_pair(left_number, right_number) {
+        return Ok(None);
+    }
+    if (right_x - left_x) < w as f32 * 0.08 {
+        return Ok(None);
+    }
+    // Folio positions are symmetric about the photo centre only when the
+    // pages are laid out evenly (the common case). Reject a strongly
+    // asymmetric detection instead of silently clamping the split into text.
+    if ((left_x + right_x) - w as f32).abs() > w as f32 * 0.15 {
+        return Ok(None);
+    }
+    let split_x = ((left_x + right_x) / 2.0).round().clamp(16.0, (w - 16) as f32) as u32;
+    let left_page = SpreadCrop {
+        image: image.crop_imm(0, 0, split_x, h),
+        page_number: Some(left_number),
+    };
+    let right_page = SpreadCrop {
+        image: image.crop_imm(split_x, 0, w - split_x, h),
+        page_number: Some(right_number),
+    };
+    Ok(Some(vec![left_page, right_page]))
 }
 
 #[cfg(test)]
@@ -502,6 +604,25 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs OCR_SPREAD_PATH pointing at a spread photo"]
+    fn spread_probe() {
+        let path = std::env::var("OCR_SPREAD_PATH").expect("OCR_SPREAD_PATH");
+        let image = image::open(&path).expect("image");
+        let engine = crate::recognition::engine().expect("engine");
+        match detect_spread(&engine.ocr, &image).unwrap() {
+            Some(pages) => eprintln!("SPREAD {} pages {:?}", pages.len(), pages.iter().map(|p| p.page_number).collect::<Vec<_>>()),
+            None => eprintln!("SPREAD none"),
+        }
+    }
+
+    #[test]
+    fn single_page_photo_is_not_split_as_a_spread() {
+        let image = image::load_from_memory(include_bytes!("../../tests/fixtures/ocr-page.png")).unwrap();
+        let engine = crate::recognition::engine().expect("engine");
+        assert!(detect_spread(&engine.ocr, &image).unwrap().is_none());
+    }
+
+    #[test]
     fn merges_split_title_fragments_on_the_same_baseline() {
         let lines = vec![
             RecognizedLine { text: "L'ESCLAVAGE".into(), bbox: [208.0, 294.0, 493.0, 360.0], confidence: 100.0 },
@@ -512,6 +633,15 @@ mod tests {
         let merged = merge_same_baseline(lines);
         assert_eq!(merged.len(), 3);
         assert!(merged.iter().any(|l| l.text == "Christiane Taubira"), "{merged:?}");
+    }
+
+    #[test]
+    fn facing_page_pairs_reject_footnote_and_year_false_positives() {
+        assert!(is_facing_page_pair(16, 17));
+        assert!(!is_facing_page_pair(12, 45));
+        assert!(!is_facing_page_pair(17, 16));
+        assert!(!is_facing_page_pair(2024, 2025));
+        assert!(!is_facing_page_pair(1, 2));
     }
 
     #[test]
@@ -538,7 +668,7 @@ mod tests {
         ];
         let kept = remove_page_numbers(lines, 1000.0);
         let texts: Vec<&str> = kept.iter().map(|l| l.text.as_str()).collect();
-        assert_eq!(texts, vec!["13", "Préventions"]);
+        assert_eq!(texts, vec!["13", "12", "11", "Préventions"]);
     }
 
     #[test]

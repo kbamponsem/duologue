@@ -928,6 +928,15 @@ fn capture_details(
     Ok(book)
 }
 
+/// Detects a two-page spread in one photo and returns the split page images
+/// (or the original image for a single-page photo).
+#[tauri::command]
+async fn split_capture_pages(data_base64: String) -> Result<Vec<ocr::CapturePageImage>, String> {
+    tauri::async_runtime::spawn_blocking(move || ocr::split_capture_pages(&data_base64))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Recognises one photographed page and appends it as the next chapter
 /// ("Page N"). `ocr_blocks` carries structured layout/title metadata from the
 /// device OCR; `ocr_text` is plain text; when both are absent the built-in
@@ -935,7 +944,7 @@ fn capture_details(
 /// paragraph ids stay stable because ids are assigned in reading order, so
 /// translations already made remain valid.
 #[tauri::command]
-fn capture_page(
+async fn capture_page(
     state: State<'_, AppState>,
     book_id: String,
     data_base64: String,
@@ -943,8 +952,24 @@ fn capture_page(
     ocr_blocks: Option<Vec<ocr::OcrBlock>>,
     page_number: Option<u32>,
 ) -> Result<Book, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        capture_page_sync(&data_dir, book_id, data_base64, ocr_text, ocr_blocks, page_number)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn capture_page_sync(
+    data_dir: &std::path::Path,
+    book_id: String,
+    data_base64: String,
+    ocr_text: Option<String>,
+    ocr_blocks: Option<Vec<ocr::OcrBlock>>,
+    page_number: Option<u32>,
+) -> Result<Book, String> {
     let bytes = decode_capture_image(&data_base64)?;
-    let mut book = load_book(&state.data_dir, &book_id).map_err(|e| e.to_string())?;
+    let mut book = load_book(data_dir, &book_id).map_err(|e| e.to_string())?;
     let paragraphs: Vec<model::Paragraph> = match ocr_blocks {
         Some(blocks) if !blocks.is_empty() => blocks
             .into_iter()
@@ -977,6 +1002,7 @@ fn capture_page(
         title: Some(format!("Page {}", book.chapters.len() + 1)),
         thumbnail_data_url: thumbnail,
         page_number: resolved_page_number,
+        page_number_checked: true,
         paragraphs,
         ..Default::default()
     });
@@ -984,12 +1010,13 @@ fn capture_page(
         // Backfill printed page numbers for pages captured before this field
         // existed by reading the bottom band of their stored thumbnails.
         for chapter in book.chapters.iter_mut() {
-            if chapter.page_number.is_none() {
+            if chapter.page_number.is_none() && !chapter.page_number_checked {
                 if let Some(url) = &chapter.thumbnail_data_url {
                     if let Some(number) = ocr::detect_page_number_from_data_url(url) {
                         chapter.page_number = Some(number);
                     }
                 }
+                chapter.page_number_checked = true;
             }
         }
         let order = numbered_page_order(&book.chapters);
@@ -997,13 +1024,13 @@ fn capture_page(
         if identity {
             Book::assign_ids(&mut book.chapters);
         } else {
-            apply_chapter_order(&state.data_dir, &mut book, order)?;
+            apply_chapter_order(data_dir, &mut book, order)?;
         }
     } else {
         Book::assign_ids(&mut book.chapters);
     }
     book.capture_complete = false;
-    save_book(&state.data_dir, &book).map_err(|e| e.to_string())?;
+    save_book(data_dir, &book).map_err(|e| e.to_string())?;
     Ok(book)
 }
 
@@ -1071,6 +1098,11 @@ fn numbered_page_order(chapters: &[model::Chapter]) -> Vec<usize> {
         .filter(|(_, chapter)| chapter.page_number.is_some())
         .map(|(index, _)| index)
         .collect();
+    let mut seen_numbers = HashSet::new();
+    if slots.iter().any(|&index| !seen_numbers.insert(chapters[index].page_number.unwrap_or(0))) {
+        // Duplicate folios usually mean an OCR misread; don't reshuffle the book.
+        return order;
+    }
     let mut sorted = slots.clone();
     sorted.sort_by_key(|&index| chapters[index].page_number.unwrap_or(u32::MAX));
     for (slot, chapter_index) in slots.into_iter().zip(sorted) {
@@ -1267,6 +1299,7 @@ mod export_tests {
             title: Some("Chapter One".into()),
             thumbnail_data_url: None,
             page_number: None,
+            page_number_checked: false,
             paragraphs: vec![
                 Paragraph { id: String::new(), text: "Chapter One".into(), heading: true,
                     ..Default::default()
@@ -1368,6 +1401,7 @@ pub fn run() {
             capture_cover,
             capture_details,
             capture_page,
+            split_capture_pages,
             capture_remove_page,
             capture_reorder_pages,
             capture_finish
@@ -1394,6 +1428,7 @@ mod page_removal_tests {
             title: None,
             thumbnail_data_url: None,
             page_number: None,
+            page_number_checked: false,
             paragraphs: vec![Paragraph { id: String::new(), text: "Hello.".into(), heading: false,
                 ..Default::default()
 }],
@@ -1428,6 +1463,7 @@ mod page_removal_tests {
                 title: Some(format!("Page {}", index + 1)),
                 thumbnail_data_url: None,
                 page_number: None,
+                page_number_checked: false,
                 paragraphs: vec![Paragraph {
                     id: String::new(),
                     text: format!("Texte de la page {}", index + 1),
@@ -1493,6 +1529,9 @@ mod page_removal_tests {
         let mixed = vec![chapter(Some(2)), chapter(None), chapter(Some(1))];
         let order = numbered_page_order(&mixed);
         assert_eq!(order, vec![2, 1, 0]);
+        // Duplicate folios (likely a misread) leave the order untouched.
+        let duplicate = vec![chapter(Some(16)), chapter(Some(16))];
+        assert_eq!(numbered_page_order(&duplicate), vec![0, 1]);
     }
 
     #[test]
@@ -1509,6 +1548,7 @@ mod page_removal_tests {
                 title: Some(format!("Page {}", index + 1)),
                 thumbnail_data_url: None,
                 page_number: None,
+                page_number_checked: false,
                 paragraphs: vec![Paragraph {
                     id: String::new(),
                     text: format!("Texte de la page {}", index + 1),

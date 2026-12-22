@@ -265,6 +265,7 @@ pub fn parse_epub(bytes: &[u8]) -> Result<ParsedEpub, EpubError> {
             title: chapter_title,
             thumbnail_data_url: None,
             page_number: None,
+            page_number_checked: false,
             paragraphs,
             ..Default::default()
 });

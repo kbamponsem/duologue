@@ -28,6 +28,7 @@ pub fn parse_pdf(bytes: &[u8]) -> Result<Vec<Chapter>, PdfError> {
             title: Some(format!("Page {}", index + 1)),
             thumbnail_data_url: None,
             page_number: None,
+            page_number_checked: false,
             paragraphs: paragraphs
                 .into_iter()
                 .map(|text| Paragraph {

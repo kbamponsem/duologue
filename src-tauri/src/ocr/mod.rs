@@ -15,6 +15,13 @@ pub struct OcrLine {
     pub bbox: [i32; 4],
 }
 
+/// A page image produced by spread detection (JPEG data URL + printed number).
+#[derive(Debug, Clone, Serialize)]
+pub struct CapturePageImage {
+    pub data_url: String,
+    pub page_number: Option<u32>,
+}
+
 /// A selectable page-reading engine. The list is built at runtime so the UI
 /// never hard-codes engine names or availability.
 #[derive(Debug, Clone, Serialize)]
@@ -204,6 +211,33 @@ pub fn ocr_cover_from_text(raw_text: &str, source_lang: &str) -> CoverOcrResult 
     }
 }
 
+/// Splits a two-page spread photo into two JPEG data URLs ordered by page
+/// number. Returns the original image as a single page when no spread is found.
+pub fn split_capture_pages(data_url: &str) -> Result<Vec<CapturePageImage>, String> {
+    let image = image_util::decode_dynamic(data_url)?;
+    let Some(crops) = recognition::detect_spread(&image)? else {
+        return Ok(vec![CapturePageImage { data_url: data_url.to_string(), page_number: None }]);
+    };
+    let mut pages = Vec::with_capacity(crops.len());
+    for crop in crops {
+        let rgb = crop.image.to_rgb8();
+        let mut out = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+        encoder
+            .encode_image(&image::DynamicImage::ImageRgb8(rgb))
+            .map_err(|e| format!("could not encode split page: {e}"))?;
+        let b64 = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(out)
+        };
+        pages.push(CapturePageImage {
+            data_url: format!("data:image/jpeg;base64,{b64}"),
+            page_number: crop.page_number,
+        });
+    }
+    Ok(pages)
+}
+
 /// Reads the printed page number from an image file's bytes.
 pub fn detect_page_number_from_bytes(bytes: &[u8]) -> Option<u32> {
     let image = image::load_from_memory(bytes).ok()?;
@@ -254,5 +288,26 @@ pub fn paragraph_from_block(block: OcrBlock) -> crate::model::Paragraph {
         align: crate::model::ParagraphAlign::from_name(&block.align),
         bold: block.bold,
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod spread_probe_tests {
+    use super::*;
+    use base64::Engine as _;
+
+    #[test]
+    #[ignore = "needs OCR_SPREAD_PATH pointing at a spread photo"]
+    fn split_and_read_spread_probe() {
+        let path = std::env::var("OCR_SPREAD_PATH").expect("OCR_SPREAD_PATH");
+        let bytes = std::fs::read(&path).unwrap();
+        let url = format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+        let pages = split_capture_pages(&url).expect("split");
+        eprintln!("SPLIT {} pages", pages.len());
+        for (i, page) in pages.iter().enumerate() {
+            let data_dir = std::env::temp_dir().join(format!("brt-spread-probe-{}", std::process::id()));
+            let result = ocr_page(&data_dir, &page.data_url, "fr").expect("ocr page");
+            eprintln!("PAGE {i}: hint={:?} ocr_number={:?} text_prefix={:?}", page.page_number, result.page_number, result.blocks.first().map(|b| b.text.chars().take(50).collect::<String>()));
+        }
     }
 }

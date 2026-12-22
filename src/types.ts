@@ -20,6 +20,8 @@ export interface Chapter {
   thumbnail_data_url?: string | null;
   /** Printed page number read from the bottom of a captured page photo. */
   page_number?: number | null;
+  /** Internal: page-number detection has been attempted. */
+  page_number_checked?: boolean;
   paragraphs: Paragraph[];
 }
 
