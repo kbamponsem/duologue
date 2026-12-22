@@ -37,7 +37,8 @@ I would like to submit the following apps to Orion Store.
       "https://raw.githubusercontent.com/kbamponsem/duologue/main/screenshots/02-reader.png",
       "https://raw.githubusercontent.com/kbamponsem/duologue/main/screenshots/03-translation-status.png",
       "https://raw.githubusercontent.com/kbamponsem/duologue/main/screenshots/04-capture.png"
-    ]
+    ],
+    "license": "MIT"
   }
 ]
 ```
